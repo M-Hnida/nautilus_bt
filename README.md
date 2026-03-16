@@ -148,7 +148,7 @@ Si `data` est manquant et `autodownload` est présent, le runner appellera autom
 
 ## Licence
 
-Licence MIT - Voir le fichier LICENSE pour les détails
+Licence MIT
 
 ## Avertissement
 
