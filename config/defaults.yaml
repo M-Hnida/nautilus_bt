@@ -1,0 +1,27 @@
+# NautTrader Default Configuration
+# 
+# These settings are automatically merged with strategy-specific configs.
+# Strategy configs override these defaults.
+
+# Venue Settings
+venue: SIM
+trader_id: NAUTTRADER-001
+
+# Account Defaults
+account:
+  balance: 100000.0
+  leverage: 30.0
+  commission: 5.0
+
+# Data Settings
+data_dir: data
+timeframe: h1
+
+# Logging
+log_level: WARNING  # DEBUG, INFO, WARNING, ERROR
+
+# Default Risk Parameters (can be overridden per-strategy)
+strategy_params:
+  risk_per_trade: 0.01
+  max_daily_loss_pct: 0.05
+  max_total_drawdown_pct: 0.10

@@ -1,0 +1,28 @@
+# NautTrader - Algorithmic Trading Framework
+# Python 3.12+
+
+# Core Trading Framework
+nautilus-trader>=1.200.0
+nautilus-trader[visualization]>=1.200.0  # Includes plotly for tearsheets
+
+# Data & Numerical
+pandas>=2.0.0
+numpy>=1.24.0
+
+# Data Download
+ccxt>=4.0.0  # For crypto data downloading
+
+# Configuration
+pyyaml>=6.0
+
+# Optimization
+optuna>=3.0.0
+
+# HTTP Client (for CLI)
+httpx>=0.25.0
+
+# Development
+pytest>=7.0.0
+black>=23.0.0
+ruff>=0.1.0
+mypy>=1.5.0

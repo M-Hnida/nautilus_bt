@@ -1,0 +1,63 @@
+# FTMO StochRSI Strategy Configuration
+#
+# All strategy parameters can be overridden here without code changes.
+# This config is merged with config/defaults.yaml
+
+strategy:
+  module: src.strategies.stoch_rsiftmo
+  class: FtmoStrategy
+  config_class: FtmoStrategyConfig
+
+instruments:
+  - symbol: EURUSD
+    type: forex # forex | equity | crypto
+    timeframe: m15
+    data: data/EURUSD_15m_2021-2025.csv
+    autodownload:
+      market: forex
+      days: 730
+  # Add more instruments:
+  # - symbol: GBPUSD
+  #   type: forex
+  #   timeframe: m15
+  #   data: data/GBPUSD_15m.csv
+
+account:
+  balance: 100000.0
+  leverage: 30.0
+  commission: 5.0
+
+# Strategy-specific parameters (passed to FtmoStrategyConfig)
+# These override the defaults defined in the strategy class
+strategy_params:
+  # Risk Management
+  risk_per_trade: 0.01
+  max_daily_loss_pct: 0.05
+  max_total_drawdown_pct: 0.10
+
+  # StochRSI Settings
+  stochrsi_length: 14
+  stochrsi_rsi_length: 14
+  stochrsi_k: 3
+  stochrsi_d: 3
+  oversold_threshold: 20.0
+  overbought_threshold: 80.0
+
+  # ATR for Stop Loss
+  atr_period: 14
+  atr_sl_multiplier: 1.5
+
+  # Session Filter (UTC hours)
+  session_start_hour: 8
+  session_end_hour: 20
+
+plotting:
+  overlays: []
+  panels:
+    - name: StochRSI
+      indicators:
+        - source: stochrsi_k
+          color: blue
+        - source: stochrsi_d
+          color: red
+      hlines: [20, 80]

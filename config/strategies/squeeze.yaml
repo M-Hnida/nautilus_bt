@@ -1,0 +1,33 @@
+# Bollinger Keltner Squeeze Strategy
+# Logic: UpperBB < UpperKC AND LowerBB > LowerKC => Volatility Squeeze
+# This configuration runs the strategy on BTCUSDT 15m.
+
+strategy:
+  module: src.strategies.bollinger_keltner_squeeze
+  class: BollingerKeltnerSqueeze
+  config_class: BollingerKeltnerSqueezeConfig
+  params:
+    bb_period: 20
+    bb_mult: 2.0
+    kc_period: 20
+    kc_mult: 1.5
+    bar_duration: 15
+    bar_aggregation: MINUTE
+
+instruments:
+  - symbol: BTCUSDT
+    timeframe: 15m
+    data: data/BTCUSDT_15m.csv
+    autodownload:
+      market: crypto
+      symbol: BTC/USDT
+      days: 90
+      exchange: binance
+
+venues:
+  - name: SIM
+    type: hedging
+    account_type: margin
+    balance: 100000.0
+    currency: USDT
+    fee_model: src.models.ftmofee.FtmoFeeModel

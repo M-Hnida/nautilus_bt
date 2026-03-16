@@ -1,0 +1,54 @@
+# Volatility Breakout Strategy - Volatility Compression Breakout
+# Hypothesis: After volatility compression, directional expansion has
+#            positive conditional expectation on short horizon.
+
+strategy:
+  module: src.strategies.volatility_breakout
+  class: VolatilityBreakout
+  config_class: VolatilityBreakoutConfig
+  params:
+    # Timeframe
+    bar_duration: 5
+    bar_aggregation: MINUTE
+
+    # Window for compression and range detection
+    lookback_period: 20
+
+    # Volatility quantile for compression (bottom 20%)
+    compression_quantile: 0.20
+
+    # Breakout alpha (how far beyond range to trigger)
+    breakout_alpha: 0.1
+
+    # Risk management
+    tp_multiplier: 1.4 # TP = k × R
+    sl_multiplier: 1.0 # SL = R
+    time_stop_bars: 6
+
+    # Position sizing (prop-firm compatible)
+    kelly_fraction: 0.2
+    sigma_target: 0.001
+    max_risk_per_trade: 0.005 # 0.5%
+    max_risk_per_day: 0.01 # 1%
+    max_trades_per_day: 2
+
+    # Quantile lookback for volatility history
+    volatility_lookback: 100
+
+instruments:
+  - symbol: BTCUSDT
+    timeframe: 5m
+    data: data/BTCUSDT_5m.csv
+    autodownload:
+      market: crypto
+      symbol: BTC/USDT
+      days: 90
+      exchange: binance
+
+venues:
+  - name: SIM
+    type: hedging
+    account_type: margin
+    balance: 100000.0
+    currency: USDT
+    fee_model: src.models.ftmofee.FtmoFeeModel
