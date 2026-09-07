@@ -7,99 +7,79 @@ Designed for decorrelated instruments across asset classes:
 Forex, Indices, Crypto, Commodities.
 
 Logic:
-    - Buy all assets at first available date
-    - Hold indefinitely
-    - Equal weight allocation across all instruments
-    - Uses yfinance for data download
+    - Buy all assets at first available date with equal weight
+    - Hold indefinitely (no exits)
+    - Uses from_orders with targetpercent for proper allocation
 
 Parameters:
-    - symbols: List of yfinance tickers (default: diversified basket)
-    - period: Data download period (default: "2y")
+    - initial_cash: Starting capital (default: 100000)
+    - fee: Transaction fee percentage (default: 0.001)
 """
 
 import pandas as pd
 import vectorbt as vbt
 import numpy as np
-from typing import Dict, Any, List
+from typing import Dict, Any
 
-
-def download_data(symbols: List[str], period: str = "2y") -> pd.DataFrame:
-    """Download price data from yfinance."""
-    try:
-        import yfinance as yf
-        data = yf.download(symbols, period=period, interval="1d", progress=False, auto_adjust=True)
-        
-        if isinstance(data.columns, pd.MultiIndex):
-            close = data["Close"]
-        else:
-            close = data[["Close"]]
-            close.columns = [symbols[0]]
-            
-        return close.ffill().dropna(how="all").ffill().bfill()
-    except Exception as e:
-        raise ValueError(f"Failed to download data: {e}")
+from vectorflow.core.data_loader import to_close_panel
 
 
 def create_portfolio(
-    close: pd.DataFrame = None,
+    data: pd.DataFrame,
     params: Dict[str, Any] = None,
-    **kwargs
+    **kwargs,
 ) -> vbt.Portfolio:
     """
     Create a VectorBT Portfolio for the Diversified Hold strategy.
-    
+
+    Expects a multi-column close price DataFrame (one column per asset).
+    Data download is the caller's responsibility — this function only
+    builds the portfolio from provided price data.
+
     Args:
-        close: DataFrame of close prices (if None, downloads from yfinance)
-        params: Strategy parameters including 'symbols' and 'period'
-        **kwargs: Additional arguments passed to from_signals
-        
+        data: DataFrame of close prices (multi-column, one per asset)
+        params: Strategy parameters
+        **kwargs: Additional arguments passed to from_orders
+
     Returns:
         VectorBT Portfolio object
     """
     if params is None:
         params = {}
-        
-    # Default diversified basket
-    default_symbols = [
-        "EURUSD=X",     # Forex
-        "USDJPY=X",     # Forex
-        "^GSPC",        # S&P 500
-        "BTC-USD",      # Bitcoin
-        "GC=F",         # Gold
-        "CL=F",         # Crude Oil
-        "KC=F",         # Coffee
-    ]
-    
-    symbols = params.get("symbols", default_symbols)
-    period = params.get("period", "2y")
-    
-    # Download data if not provided
-    if close is None:
-        close = download_data(symbols, period)
-    
-    # Generate entry signals (buy once at first valid price)
-    entries = pd.DataFrame(False, index=close.index, columns=close.columns)
-    for col in close.columns:
+
+    initial_cash = params.get("initial_cash", 100000)
+    fee = params.get("fee", 0.001)
+    freq = params.get("freq", "1d")
+
+    # Normalize any supported shape (single OHLCV frame, wide panel, or dict) to a close panel
+    close = to_close_panel(data)
+
+    n_assets = len(close.columns)
+
+    # Equal weights, set only at the first valid bar per asset
+    # NaN = do nothing, weight = allocate
+    equal_weight = 1.0 / n_assets
+    size = np.full_like(close.values, np.nan, dtype=np.float64)
+
+    for col_idx, col in enumerate(close.columns):
         first_valid = close[col].first_valid_index()
         if first_valid is not None:
-            entries.loc[first_valid, col] = True
-    
-    # No exits (hold forever)
-    exits = pd.DataFrame(False, index=close.index, columns=close.columns)
-    
-    # Equal weights
-    weights = np.ones(len(close.columns)) / len(close.columns)
-    
-    # Create portfolio
-    portfolio = vbt.Portfolio.from_signals(
+            row_idx = close.index.get_loc(first_valid)
+            size[row_idx, col_idx] = equal_weight
+
+    size_df = pd.DataFrame(size, index=close.index, columns=close.columns)
+
+    portfolio = vbt.Portfolio.from_orders(
         close=close,
-        entries=entries,
-        exits=exits,
-        size=weights,
+        size=size_df,
         size_type="targetpercent",
+        group_by=True,
         cash_sharing=True,
-        freq="1d",
-        **kwargs
+        call_seq="auto",
+        init_cash=initial_cash,
+        fees=fee,
+        freq=freq,
+        **kwargs,
     )
-    
+
     return portfolio

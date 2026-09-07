@@ -1,0 +1,21 @@
+# Time-Series Momentum (Moskowitz-Ooi-Pedersen 2012) — crypto perpetual universe.
+# Long-only, inverse-volatility sized, rebalanced monthly.
+
+parameters:
+  lookback_window: 720     # ~30 days of hourly bars for the momentum signal
+  vol_window: 336          # ~14 days of hourly bars for realized volatility
+  target_volatility: 0.30  # annualized target vol per asset (crypto is high-vol)
+  max_leverage: 1.0        # cap per-asset weight (no leverage)
+  long_only: true          # long/cash rather than long/short
+  freq: "1h"
+  bars_per_year: 8760      # 24 * 365 for hourly crypto annualization
+
+csv_path:
+  - "BTCUSDT_1h_futures_with_funding.csv"
+  - "ETHUSDT_1h_futures_with_funding.csv"
+  - "SOLUSDT_1h_futures_with_funding.csv"
+
+optimization_grid:
+  lookback_window: [360, 720, 1440]
+  vol_window: [168, 336, 720]
+  target_volatility: [0.20, 0.30, 0.40]

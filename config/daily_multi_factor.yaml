@@ -1,0 +1,62 @@
+strategy: "daily_multi_factor"
+description: "Daily Multi-Factor Perpetual Dispersion Strategy exploiting cross-sectional momentum, funding carry, and volatility targeting."
+
+# Cross-sectional universe: BTC/ETH/SOL perpetuals with funding (1h bars, resampled to `timeframe` internally)
+csv_path:
+  - "BTCUSDT_1h_futures_with_funding.csv"
+  - "ETHUSDT_1h_futures_with_funding.csv"
+  - "SOLUSDT_1h_futures_with_funding.csv"
+
+parameters:
+  timeframe: "1d"      # Supported: '1d', '4h', '8h'
+  lookback_fast: 5     # Specified in days (auto-scales across timeframes)
+  lookback_slow: 15    # Specified in days
+  trend_window: 20     # Specified in days
+  funding_window: 3    # Specified in days
+  volume_vol_window: 10
+  volatility_window: 20
+  btc_regime_window: 50
+  top_assets_count: 3           # Multi-asset portfolio theory: hold top 3 uncorrelated leaders
+  allocation_method: "alpha_risk_parity"  # Alpha-Weighted Risk Parity: w_i ~ (z_i - z_min) / vol_i^2
+  rebalance_tolerance: 0.08
+  fee_rate: 0.0002     # 0.02% (2 bps very slight fee)
+  slippage: 0.0001     # 0.01% (1 bp very slight slippage)
+  initial_cash: 10000.0
+
+  # Universe configuration (10 liquid perpetual futures)
+  universe:
+    - "BTCUSDT"
+    - "ETHUSDT"
+    - "SOLUSDT"
+    - "DOGEUSDT"
+    - "AVAXUSDT"
+    - "NEARUSDT"
+    - "LINKUSDT"
+    - "BNBUSDT"
+    - "ADAUSDT"
+    - "APTUSDT"
+
+  # Advanced quantitative enhancements (audited via ablation study)
+  use_dynamic_ic: true          # Dynamic factor weighting with Bayesian shrunk IC (OOS Sharpe +0.285)
+  ic_lookback_days: 30          # Rolling Spearman IC window
+  use_confidence_gate: true     # Meta-labeling confidence gate (Dub0x3A) to discard low-conviction churn
+  min_confidence: 0.20          # Minimum standardized composite score threshold
+  use_entropy_filter: false     # Optional RitOnchain Shannon entropy tail-risk filter (MaxDD -7.0%)
+  entropy_threshold: 0.85       # Normalized Shannon entropy gating threshold
+
+optimization_grid:
+  timeframe:
+    - "1d"
+    - "4h"
+  rebalance_tolerance:
+    - 0.04
+    - 0.08
+    - 0.12
+  trend_window:
+    - 15
+    - 20
+    - 30
+  btc_regime_window:
+    - 30
+    - 50
+    - 70

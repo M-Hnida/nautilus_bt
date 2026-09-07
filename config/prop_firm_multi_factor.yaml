@@ -1,0 +1,59 @@
+strategy: "prop_firm_multi_factor"
+description: "Daily Multi-Factor Perpetual Dispersion Strategy calibrated for crypto prop firms (HyroTrader, Breakout) with conservative gross scaling and compliance checks."
+
+csv_path:
+  - "BTCUSDT_1h_futures_with_funding.csv"
+  - "ETHUSDT_1h_futures_with_funding.csv"
+  - "SOLUSDT_1h_futures_with_funding.csv"
+
+parameters:
+  timeframe: "1d"
+  gross_exposure_scale: 0.115    # Calibrated gross scale (ensures 40% consistency rule compliance)
+  rebalance_tolerance: 0.03      # 3% buffer
+  lookback_fast: 3
+  lookback_slow: 14
+  trend_window: 30
+  funding_window: 3
+  volume_vol_window: 14
+  volatility_window: 20
+  btc_regime_window: 50
+  top_assets_count: 3
+  allocation_method: "sortino_risk_parity"  # Downside semi-variance risk parity
+  use_asset_trend_gate: true                # Require Close > EMA20
+  asset_trend_window: 20
+  use_dispersion_scaling: true              # Scale exposure based on cross-sectional dispersion
+  dispersion_window: 30
+  dispersion_multiplier: 0.18
+  use_dynamic_ic: true
+  ic_lookback_days: 30
+  use_confidence_gate: true
+  min_confidence: 0.15
+  use_entropy_filter: false
+  entropy_threshold: 0.85
+  initial_cash: 50000.0          # $50k Sweet spot account
+  fee_rate: 0.0004
+  slippage: 0.0001
+
+  universe:
+    - "BTCUSDT"
+    - "ETHUSDT"
+    - "SOLUSDT"
+    - "DOGEUSDT"
+    - "AVAXUSDT"
+    - "NEARUSDT"
+    - "LINKUSDT"
+    - "BNBUSDT"
+    - "ADAUSDT"
+    - "APTUSDT"
+
+optimization_grid:
+  gross_exposure_scale:
+    - 0.10
+    - 0.12
+    - 0.15
+  rebalance_tolerance:
+    - 0.03
+    - 0.05
+  top_assets_count:
+    - 3
+    - 4

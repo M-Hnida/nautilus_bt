@@ -1,16 +1,13 @@
 parameters:
-  period: "2y"
   initial_cash: 100000
   fee: 0.001
-  symbols:
-    - "EURUSD=X"
-    - "USDJPY=X"
-    - "^GSPC"
-    - "BTC-USD"
-    - "GC=F"
-    - "CL=F"
-    - "KC=F"
+  freq: "1h"
 
-csv_path: []
+# Equal-weight buy-and-hold across a decorrelated universe (aligned 1h bars).
+# Time window is chosen at run time via the CLI --range flag, not here.
+csv_path:
+  - "BTCUSDT_1h_futures_with_funding.csv"
+  - "ETHUSDT_1h_futures_with_funding.csv"
+  - "SOLUSDT_1h_futures_with_funding.csv"
 
 optimization_grid: {}

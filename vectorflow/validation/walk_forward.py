@@ -1,165 +1,212 @@
 #!/usr/bin/env python3
 """
-Walk-forward analysis: simple, clean, native VectorBT implementation.
-Optimizes on train window, tests on hold-out window.
+Walk-Forward Analysis Engine.
+Implements robust rolling out-of-sample parameter optimization and validation.
+Dynamically handles candle frequency to ensure time intervals accurately reflect calendar days.
+Data may be a single OHLC DataFrame or a dict {symbol: DataFrame}; all access goes through the
+data-shape adapters so both forms walk forward identically.
 """
 
-import pandas as pd
-import numpy as np
-import vectorbt as vbt
-from typing import Dict, Any, Tuple
 from itertools import product
+from typing import Any, Dict, List, Optional, Tuple
+import numpy as np
+import pandas as pd
+import vectorbt as vbt
 
+from vectorflow.core.data_loader import data_index, data_length, slice_data, to_ohlc
+from vectorflow.core.portfolio_builder import create_portfolio, get_optimization_grid
+from vectorflow.optimization.grid_search import expand_parameter_grid
 
-# =============================================================================
-# DOMAIN CONSTANTS - Walk-Forward Module
-# These constants are specific to walk-forward analysis and not used elsewhere
-# =============================================================================
-
-# Simple walk-forward split ratio
-SIMPLE_WALKFORWARD_TRAIN_RATIO = 0.8  # 80/20 train/test split
-
-# Parameter stability thresholds
-STABILITY_THRESHOLD_STABLE = 0.7  # >70% similarity = stable
-STABILITY_THRESHOLD_MODERATE = 0.4  # 40-70% similarity = moderate
-TRAIN_WINDOW_DAYS = 730  # 2 years
-TEST_WINDOW_DAYS = 180  # 6 months
+DEFAULT_TRAIN_DAYS = 365
+DEFAULT_TEST_DAYS = 90
 MAX_WINDOWS = 10
-MAX_PARAM_COMBINATIONS = 50
+MAX_PARAM_COMBINATIONS = 200
+
+STABILITY_THRESHOLD_STABLE = 0.7
+STABILITY_THRESHOLD_MODERATE = 0.4
+SIMPLE_WALKFORWARD_TRAIN_RATIO = 0.8
 
 
-def run_walkforward_analysis(strategy, data: pd.DataFrame) -> Dict[str, Any]:
+def infer_bars_per_day_and_freq(index: pd.DatetimeIndex) -> Tuple[int, str]:
     """
-    Walk-forward analysis: optimize on train, test on hold-out.
-
-    This is a standard walk-forward optimization approach:
-    1. Split data into overlapping train/test windows
-    2. Optimize parameters on each train window
-    3. Test optimized parameters on the following test window
-    4. Measure out-of-sample performance
-
-    This helps detect overfitting - if train performance is much better
-    than test performance, the strategy is likely overfit.
+    Infer the number of bars per day and frequency string from DatetimeIndex.
     """
-    from vectorflow.core.portfolio_builder import (
-        create_portfolio,
-        get_optimization_grid,
-    )
-    from vectorflow.optimization.grid_search import expand_parameter_grid
+    if len(index) < 2:
+        return 24, "1h"
 
-    print(f"📊 Walk-forward analysis on {len(data)} bars")
+    diffs = pd.Series(index).diff().dropna()
+    median_seconds = diffs.median().total_seconds()
 
-    # Get optimization grid
-    param_grid = get_optimization_grid(strategy.name)
-    if not param_grid:
-        print("⚠️ No optimization grid, using fixed parameters")
-        return simple_walkforward(strategy, data)
+    if median_seconds <= 0:
+        return 24, "1h"
 
-    expanded_grid = expand_parameter_grid(param_grid)
+    seconds_in_day = 86400
+    bars_per_day = max(1, int(round(seconds_in_day / median_seconds)))
 
-    # Get price data for window calculations
-    if isinstance(data, pd.DataFrame) and "close" in data.columns:
-        price = data["close"]
+    if 3500 <= median_seconds <= 3700:
+        frequency_string = "1h"
+    elif 85000 <= median_seconds <= 87000:
+        frequency_string = "1d"
+    elif 55 <= median_seconds <= 65:
+        frequency_string = "1m"
+    elif 290 <= median_seconds <= 310:
+        frequency_string = "5m"
+    elif 890 <= median_seconds <= 910:
+        frequency_string = "15m"
+    elif 14300 <= median_seconds <= 14500:
+        frequency_string = "4h"
     else:
-        price = data
+        frequency_string = "1h"
 
-    # Calculate number of windows
-    total_bars = len(price)
-    window_size = TRAIN_WINDOW_DAYS + TEST_WINDOW_DAYS
-    num_windows = min(MAX_WINDOWS, (total_bars - TRAIN_WINDOW_DAYS) // TEST_WINDOW_DAYS)
+    return bars_per_day, frequency_string
 
-    if num_windows < 1:
-        raise ValueError(
-            f"Insufficient data: need at least {window_size} bars, have {total_bars}"
-        )
 
-    print(f"   Running {num_windows} walk-forward windows")
-    print(f"   Train: {TRAIN_WINDOW_DAYS} days, Test: {TEST_WINDOW_DAYS} days")
+def optimize_window(
+    strategy_name: str,
+    data: Any,
+    expanded_grid: Dict[str, List[Any]],
+    max_combinations: int = MAX_PARAM_COMBINATIONS,
+) -> Tuple[Dict[str, Any], float]:
+    """Optimize parameters on a single train window."""
+    from vectorflow.core.portfolio_builder import get_default_parameters
 
-    # Run walk-forward windows
-    windows = []
-    for i in range(num_windows):
-        start_idx = i * TEST_WINDOW_DAYS
-        train_end = start_idx + TRAIN_WINDOW_DAYS
-        test_end = train_end + TEST_WINDOW_DAYS
+    parameter_names = list(expanded_grid.keys())
+    parameter_values = list(expanded_grid.values())
+    combinations = list(product(*parameter_values))
 
-        if test_end > len(price):
-            break
+    best_parameters = get_default_parameters(strategy_name)
+    best_sharpe = -float("inf")
 
-        # Split data
-        train_data = price.iloc[start_idx:train_end]
-        test_data = price.iloc[train_end:test_end]
+    test_limit = min(len(combinations), max_combinations)
 
-        # Convert to DataFrame if needed - preserve OHLCV structure
-        if isinstance(data, pd.DataFrame) and all(
-            col in data.columns for col in ["open", "high", "low", "close"]
-        ):
-            # Use full OHLCV data
-            train_df = data.iloc[start_idx:train_end]
-            test_df = data.iloc[train_end:test_end]
-        else:
-            # Fallback to close-only data
-            if isinstance(train_data, pd.Series):
-                train_df = pd.DataFrame({"close": train_data})
-                test_df = pd.DataFrame({"close": test_data})
-            else:
-                train_df = train_data
-                test_df = test_data
+    for combination in combinations[:test_limit]:
+        parameters = dict(zip(parameter_names, combination))
+        try:
+            portfolio = create_portfolio(strategy_name, data, parameters)
+            stats = portfolio.stats()
+            sharpe_raw = stats.get("Sharpe Ratio") if stats is not None else None
 
-        # Optimize on train set
-        best_params, train_sharpe = optimize_window(
-            strategy.name, train_df, expanded_grid
-        )
-
-        # Test on out-of-sample
-        test_portfolio = create_portfolio(strategy.name, test_df, best_params)
-        if test_portfolio is None:
-            print(f"   ⚠️ Window {i + 1}: Failed to create test portfolio")
+            if sharpe_raw is not None and np.isfinite(float(sharpe_raw)):
+                sharpe = float(sharpe_raw)
+                if sharpe > best_sharpe:
+                    best_sharpe = sharpe
+                    best_parameters = parameters
+        except Exception:
             continue
 
-        test_stats = test_portfolio.stats()
-        if test_stats is not None:
-            sharpe_value = test_stats.get("Sharpe Ratio", 0.0)
-            test_sharpe = float(sharpe_value) if sharpe_value is not None else 0.0
-        else:
-            test_sharpe = 0.0
+    return best_parameters, best_sharpe if np.isfinite(best_sharpe) else 0.0
 
-        # Benchmark: hold
+
+def calculate_stability(windows: List[Dict[str, Any]]) -> str:
+    """Calculate parameter stability across walk-forward windows."""
+    if len(windows) < 2:
+        return "insufficient_data"
+
+    parameter_sets = [w.get("best_params", {}) for w in windows if "best_params" in w]
+    if not parameter_sets:
+        return "no_optimization"
+
+    unique_combinations = len(set(str(sorted(p.items())) for p in parameter_sets))
+    stability_ratio = 1.0 - (unique_combinations / len(parameter_sets))
+
+    if stability_ratio >= STABILITY_THRESHOLD_STABLE:
+        return "stable"
+    elif stability_ratio >= STABILITY_THRESHOLD_MODERATE:
+        return "moderate"
+    return "unstable"
+
+
+def _finite_sharpe(stats: Any) -> float:
+    """Extract Sharpe Ratio, coercing NaN/inf (e.g. zero-volatility windows) to 0.0."""
+    if stats is None:
+        return 0.0
+    try:
+        value = float(stats.get("Sharpe Ratio", 0.0))
+    except (TypeError, ValueError):
+        return 0.0
+    return value if np.isfinite(value) else 0.0
+
+
+def run_walkforward_analysis(
+    strategy_context: Any,
+    data: Any,
+    train_days: int = DEFAULT_TRAIN_DAYS,
+    test_days: int = DEFAULT_TEST_DAYS,
+) -> Dict[str, Any]:
+    """
+    Run walk-forward optimization and out-of-sample testing.
+    Dynamically converts days into bar counts based on data frequency.
+    """
+    strategy_name = getattr(strategy_context, "name", str(strategy_context))
+    optimization_grid = get_optimization_grid(strategy_name)
+
+    if not optimization_grid:
+        return simple_walkforward(strategy_context, data)
+
+    expanded_grid = expand_parameter_grid(optimization_grid)
+
+    index = data_index(data)
+    if not isinstance(index, pd.DatetimeIndex):
+        raise ValueError("Walk-forward analysis requires data with a DatetimeIndex.")
+
+    bars_per_day, frequency_string = infer_bars_per_day_and_freq(index)
+    train_bars = train_days * bars_per_day
+    test_bars = test_days * bars_per_day
+    total_bars = data_length(data)
+
+    # If dataset is smaller than required, adaptively scale windows
+    if total_bars < (train_bars + test_bars):
+        # Scale to fit at least 2 windows (e.g. 60% train, 20% test, 20% second test)
+        train_bars = max(50, int(total_bars * 0.5))
+        test_bars = max(20, int(total_bars * 0.25))
+
+    number_of_windows = min(MAX_WINDOWS, max(1, (total_bars - train_bars) // test_bars))
+
+    windows = []
+    for window_idx in range(number_of_windows):
+        start_index = window_idx * test_bars
+        train_end_index = start_index + train_bars
+        test_end_index = train_end_index + test_bars
+
+        if test_end_index > total_bars:
+            break
+
+        train_data = slice_data(data, start_index, train_end_index)
+        test_data = slice_data(data, train_end_index, test_end_index)
+
+        best_params, train_sharpe = optimize_window(strategy_name, train_data, expanded_grid)
+
+        # Out of sample test
+        test_portfolio = create_portfolio(strategy_name, test_data, best_params)
+        test_sharpe = _finite_sharpe(test_portfolio.stats())
+
+        # Holding benchmark
         try:
-            close_col = (
-                test_df["close"] if "close" in test_df.columns else test_df.iloc[:, 0]
-            )
-            hold_portfolio = vbt.Portfolio.from_holding(close_col, freq="1H")
-            hold_stats = hold_portfolio.stats()
-            if hold_stats is not None:
-                sharpe_value = hold_stats.get("Sharpe Ratio", 0.0)
-                hold_sharpe = float(sharpe_value) if sharpe_value is not None else 0.0
-            else:
-                hold_sharpe = 0.0
+            close_col = to_ohlc(test_data)["close"]
+            hold_portfolio = vbt.Portfolio.from_holding(close_col, freq=frequency_string)
+            hold_sharpe = _finite_sharpe(hold_portfolio.stats())
         except Exception:
             hold_sharpe = 0.0
 
-        window_result = {
-            "window": i + 1,
-            "train_start": train_data.index[0],
-            "train_end": train_data.index[-1],
-            "test_start": test_data.index[0],
-            "test_end": test_data.index[-1],
-            "best_params": best_params,
-            "train_sharpe": train_sharpe,
-            "test_sharpe": test_sharpe,
-            "hold_sharpe": hold_sharpe,
-        }
-
-        windows.append(window_result)
-        print(
-            f"✅ Window {i + 1}: Train={train_sharpe:.3f}, Test={test_sharpe:.3f}, Hold={hold_sharpe:.3f}"
+        train_index = data_index(train_data)
+        test_index = data_index(test_data)
+        windows.append(
+            {
+                "window": window_idx + 1,
+                "train_start": str(train_index[0]),
+                "train_end": str(train_index[-1]),
+                "test_start": str(test_index[0]),
+                "test_end": str(test_index[-1]),
+                "best_params": best_params,
+                "train_sharpe": train_sharpe,
+                "test_sharpe": test_sharpe,
+                "hold_sharpe": hold_sharpe,
+            }
         )
 
     if not windows:
-        raise ValueError("No valid walk-forward windows completed")
+        raise ValueError("Insufficient data to complete any walk-forward window.")
 
-    # Calculate summary statistics
     test_sharpes = [w["test_sharpe"] for w in windows]
     hold_sharpes = [w["hold_sharpe"] for w in windows]
 
@@ -168,108 +215,26 @@ def run_walkforward_analysis(strategy, data: pd.DataFrame) -> Dict[str, Any]:
         "avg_test_sharpe": float(np.mean(test_sharpes)),
         "avg_hold_sharpe": float(np.mean(hold_sharpes)),
         "parameter_stability": calculate_stability(windows),
+        "frequency": frequency_string,
         "summary": f"Completed {len(windows)} windows, avg test Sharpe: {np.mean(test_sharpes):.3f}",
     }
 
 
-def optimize_window(
-    strategy_name: str, data: pd.DataFrame, param_grid: Dict
-) -> Tuple[Dict, float]:
-    """
-    Optimize parameters on a single window using grid search.
-
-    Returns:
-        Tuple of (best_params, best_sharpe)
-    """
-    from vectorflow.core.portfolio_builder import (
-        create_portfolio,
-        get_default_parameters,
-    )
-
-    param_names = list(param_grid.keys())
-    param_values = list(param_grid.values())
-    combinations = list(product(*param_values))
-
-    best_params = None
-    best_sharpe = -float("inf")
-    success_count = 0
-
-    # Test all combinations (limit for speed)
-    test_limit = min(len(combinations), MAX_PARAM_COMBINATIONS)
-
-    for combo in combinations[:test_limit]:
-        params = dict(zip(param_names, combo))
-
-        try:
-            portfolio = create_portfolio(strategy_name, data, params)
-            if portfolio is None:
-                continue
-
-            stats = portfolio.stats()
-            if stats is None:
-                continue
-
-            sharpe = float(stats.get("Sharpe Ratio", -float("inf")))
-
-            if np.isfinite(sharpe) and sharpe > best_sharpe:
-                best_sharpe = sharpe
-                best_params = params
-                success_count += 1
-        except Exception:
-            continue
-
-    # If no valid params found, use defaults
-    if best_params is None:
-        print("   ⚠️ No valid parameter combinations found, using defaults")
-        best_params = get_default_parameters(strategy_name)
-        if not best_params:
-            best_params = {}
-        best_sharpe = 0.0
-
-    return best_params, best_sharpe
-
-
-def simple_walkforward(strategy, data: pd.DataFrame) -> Dict[str, Any]:
+def simple_walkforward(strategy_context: Any, data: Any) -> Dict[str, Any]:
     """Simple 80/20 train/test split without optimization."""
-    from vectorflow.core.portfolio_builder import create_portfolio
+    strategy_name = getattr(strategy_context, "name", str(strategy_context))
+    strategy_parameters = getattr(strategy_context, "parameters", None)
 
-    if isinstance(data, pd.DataFrame) and "close" in data.columns:
-        price = data["close"]
-    else:
-        price = data
+    total_bars = data_length(data)
+    split_point = int(total_bars * SIMPLE_WALKFORWARD_TRAIN_RATIO)
+    train_data = slice_data(data, 0, split_point)
+    test_data = slice_data(data, split_point, total_bars)
 
-    split_point = int(len(price) * SIMPLE_WALKFORWARD_TRAIN_RATIO)
+    train_portfolio = create_portfolio(strategy_name, train_data, strategy_parameters)
+    test_portfolio = create_portfolio(strategy_name, test_data, strategy_parameters)
 
-    # Preserve OHLCV structure if available
-    if isinstance(data, pd.DataFrame) and all(
-        col in data.columns for col in ["open", "high", "low", "close"]
-    ):
-        train_data = data.iloc[:split_point]
-        test_data = data.iloc[split_point:]
-    else:
-        train_data = pd.DataFrame({"close": price.iloc[:split_point]})
-        test_data = pd.DataFrame({"close": price.iloc[split_point:]})
-
-    train_pf = create_portfolio(strategy.name, train_data, strategy.parameters)
-    test_pf = create_portfolio(strategy.name, test_data, strategy.parameters)
-
-    if train_pf is None or test_pf is None:
-        raise ValueError("Failed to create portfolios for simple walkforward")
-
-    train_stats = train_pf.stats()
-    test_stats = test_pf.stats()
-
-    if train_stats is not None:
-        sharpe_value = train_stats.get("Sharpe Ratio", 0.0)
-        train_sharpe = float(sharpe_value) if sharpe_value is not None else 0.0
-    else:
-        train_sharpe = 0.0
-
-    if test_stats is not None:
-        sharpe_value = test_stats.get("Sharpe Ratio", 0.0)
-        test_sharpe = float(sharpe_value) if sharpe_value is not None else 0.0
-    else:
-        test_sharpe = 0.0
+    train_sharpe = _finite_sharpe(train_portfolio.stats())
+    test_sharpe = _finite_sharpe(test_portfolio.stats())
 
     return {
         "windows": [
@@ -281,35 +246,5 @@ def simple_walkforward(strategy, data: pd.DataFrame) -> Dict[str, Any]:
         ],
         "avg_test_sharpe": test_sharpe,
         "parameter_stability": "no_optimization",
-        "summary": "Simple train/test split (no optimization)",
+        "summary": "Simple train/test split without optimization",
     }
-
-
-def calculate_stability(windows: list) -> str:
-    """
-    Calculate parameter stability across windows.
-
-    Returns:
-        'stable': Parameters are consistent across windows (>70% similarity)
-        'moderate': Some variation in parameters (40-70% similarity)
-        'unstable': High variation in parameters (<40% similarity)
-        'insufficient_data': Not enough windows to assess
-        'no_optimization': No parameter optimization was performed
-    """
-    if len(windows) < 2:
-        return "insufficient_data"
-
-    param_sets = [w.get("best_params", {}) for w in windows if "best_params" in w]
-    if not param_sets:
-        return "no_optimization"
-
-    # Count unique parameter combinations
-    unique_combinations = len(set(str(sorted(p.items())) for p in param_sets))
-    stability_ratio = 1.0 - (unique_combinations / len(param_sets))
-
-    if stability_ratio > STABILITY_THRESHOLD_STABLE:
-        return "stable"
-    elif stability_ratio > STABILITY_THRESHOLD_MODERATE:
-        return "moderate"
-    else:
-        return "unstable"

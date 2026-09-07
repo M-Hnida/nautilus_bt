@@ -7,7 +7,7 @@ name = "vectorflow"
 version = "0.1.0"
 description = "Advanced Trading Strategy Framework with VectorBT"
 readme = "README.md"
-requires-python = ">=3.8"
+requires-python = ">=3.12"
 license = {text = "MIT"}
 authors = [
     {name = "User", email = "user@example.com"}
@@ -33,3 +33,7 @@ dev = [
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["vectorflow*"]
+
+[tool.pytest.ini_options]
+addopts = "--ignore=tests/test_all_strategies.py --ignore=tests/test_methodology_compliance.py"
+

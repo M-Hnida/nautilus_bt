@@ -31,3 +31,11 @@ htmlcov/
 
 # Project specific
 /data
+
+# Generated artifacts
+*.html
+optimization_results.csv
+
+# Environment
+.env
+*.env

@@ -1,216 +1,241 @@
 #!/usr/bin/env python3
-"""Parameter optimization using grid search."""
+"""
+Parameter optimization using grid search.
+Evaluates strategy performance across parameter grids and selects optimal configurations.
+"""
 
 from itertools import product
-from typing import Dict, Any, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 import pandas as pd
 import vectorbt as vbt
 
-MAX_PARAM_COMBINATIONS = 50
+DEFAULT_MAX_COMBINATIONS = 500
+SHARPE_RATIO_KEY = "Sharpe Ratio"
+TOTAL_RETURN_KEY = "Total Return [%]"
+MAX_DRAWDOWN_KEY = "Max Drawdown [%]"
 
 
-def expand_parameter_grid(param_grid: Dict[str, Any]) -> Dict[str, List]:
-    """Expand parameter grid from [start, end, step] format to list of values."""
-    expanded = {}
+def _expand_range(parameter_name: str, start: Any, end: Any, step: Any) -> List[Any]:
+    """Expand an explicit {start, end, step} range into a list of values."""
+    if step <= 0:
+        raise ValueError(f"Step for '{parameter_name}' must be positive, got {step}")
+    if start > end:
+        raise ValueError(f"Start ({start}) must be <= end ({end}) for '{parameter_name}'")
 
-    for param_name, param_config in param_grid.items():
-        if not isinstance(param_config, list) or len(param_config) != 3:
-            raise ValueError(
-                f"Parameter '{param_name}' must be [start, end, step] format. Got: {param_config}"
-            )
+    if isinstance(start, int) and isinstance(end, int) and isinstance(step, int):
+        return list(range(start, end + 1, step))
 
-        start, end, step = param_config
-
-        if not all(isinstance(x, (int, float)) for x in [start, end, step]):
-            raise ValueError(
-                f"Parameter '{param_name}' values must be numeric. Got: {param_config}"
-            )
-
-        if step <= 0:
-            raise ValueError(f"Parameter '{param_name}' step must be positive")
-        if start > end:
-            raise ValueError(
-                f"Parameter '{param_name}' start ({start}) must be <= end ({end})"
-            )
-
-        # Generate range
-        if isinstance(start, int) and isinstance(end, int) and isinstance(step, int):
-            expanded[param_name] = list(range(start, end + 1, step))
-        else:
-            values = []
-            current = start
-            while current <= end:
-                values.append(current)
-                current += step
-            expanded[param_name] = values
-
-    return expanded
+    values = []
+    current = start
+    while current <= end + (step / 1000.0):
+        values.append(round(current, 6))
+        current += step
+    return values
 
 
-def extract_portfolio_metrics(portfolio: "vbt.Portfolio") -> Dict[str, float]:
-    """Extract key metrics from portfolio with safe null handling."""
-    try:
-        stats = portfolio.stats()
-        if stats is None:
-            raise Exception("Portfolio stats are None")
+def expand_parameter_grid(parameter_grid: Dict[str, Any]) -> Dict[str, List[Any]]:
+    """
+    Expand a parameter grid into explicit lists of candidate values.
 
-        def safe_get(key: str, default: float = 0.0) -> float:
+    Two unambiguous forms are supported:
+      - Discrete values: a list/tuple is ALWAYS taken literally.
+            {"flush_lookback_h": [12, 24, 48]}  ->  [12, 24, 48]
+      - Range: a dict with start/end/step is expanded.
+            {"signal_window": {"start": 30, "end": 100, "step": 10}}  ->  [30, 40, ..., 100]
+
+    A bare scalar becomes a single-value list.
+    """
+    expanded_grid = {}
+
+    for parameter_name, parameter_values in parameter_grid.items():
+        if isinstance(parameter_values, dict):
             try:
-                if key not in stats.index:
-                    return default
-                value = stats[key]
-                if isinstance(value, (int, float)):
-                    return float(value) if np.isfinite(value) else default
-                if hasattr(value, "item"):
-                    numeric_val = float(value.item())
-                    return numeric_val if np.isfinite(numeric_val) else default
-                return default
-            except (KeyError, TypeError, ValueError, AttributeError):
-                return default
+                start = parameter_values["start"]
+                end = parameter_values["end"]
+                step = parameter_values["step"]
+            except KeyError as missing:
+                raise ValueError(
+                    f"Range for '{parameter_name}' must define start/end/step; missing {missing}."
+                ) from missing
+            expanded_grid[parameter_name] = _expand_range(parameter_name, start, end, step)
+        elif isinstance(parameter_values, (list, tuple)):
+            expanded_grid[parameter_name] = list(parameter_values)
+        else:
+            expanded_grid[parameter_name] = [parameter_values]
 
-        return {
-            "sharpe_ratio": safe_get("Sharpe Ratio"),
-            "total_return": safe_get("Total Return [%]"),
-            "max_drawdown": safe_get("Max Drawdown [%]"),
-        }
-    except Exception as e:
-        raise Exception(f"Failed to extract portfolio metrics: {e}")
+    return expanded_grid
+
+
+def extract_portfolio_metrics(portfolio: vbt.Portfolio) -> Dict[str, float]:
+    """Extract key metrics from portfolio with safe finite float extraction."""
+    stats = portfolio.stats()
+    if stats is None:
+        raise ValueError("Portfolio stats returned None.")
+
+    def get_metric(metric_name: str, fallback: float = 0.0) -> float:
+        if metric_name not in stats.index:
+            return fallback
+        raw_val = stats[metric_name]
+        try:
+            val = float(raw_val)
+            return val if np.isfinite(val) else fallback
+        except (ValueError, TypeError):
+            return fallback
+
+    return {
+        "sharpe_ratio": get_metric(SHARPE_RATIO_KEY),
+        "total_return": get_metric(TOTAL_RETURN_KEY),
+        "max_drawdown": get_metric(MAX_DRAWDOWN_KEY),
+    }
+
+
+def _extract_stat(stats: Any, key: str) -> Optional[float]:
+    """Extract a single finite float metric from a portfolio stats object.
+
+    Returns None when the metric is absent or non-finite, so callers can treat
+    it as a failed evaluation rather than a real score.
+    """
+    if stats is None or key not in stats.index:
+        return None
+    try:
+        value = float(stats[key])
+    except (ValueError, TypeError):
+        return None
+    return value if np.isfinite(value) else None
 
 
 def run_optimization(
-    strategy_name: str, data, param_grid: Optional[Dict] = None
+    strategy_name: str,
+    data: Any,
+    parameter_grid: Optional[Dict[str, Any]] = None,
+    max_combinations: Optional[int] = DEFAULT_MAX_COMBINATIONS,
+    objective: str = SHARPE_RATIO_KEY,
 ) -> Dict[str, Any]:
     """
     Run parameter optimization using grid search.
 
     Args:
-        strategy_name: Name of the strategy
-        data: Either pd.DataFrame (single TF) or Dict[str, pd.DataFrame] (multi TF)
-        param_grid: Optional parameter grid override
+        strategy_name: Name of registered strategy
+        data: DataFrame or dict of DataFrames
+        parameter_grid: Parameter grid override
+        max_combinations: Maximum parameter combinations to test (default 500)
+        objective: vbt stats metric to maximize, e.g. "Sharpe Ratio" (default),
+            "Calmar Ratio", "Sortino Ratio", "Total Return [%]", "Profit Factor".
     """
     from vectorflow.core.portfolio_builder import (
         create_portfolio,
-        get_optimization_grid,
         get_default_parameters,
+        get_optimization_grid,
     )
 
-    if param_grid is None:
-        param_grid = get_optimization_grid(strategy_name)
+    if parameter_grid is None:
+        parameter_grid = get_optimization_grid(strategy_name)
 
-    if not param_grid:
-        print("⚠️ No optimization grid found, using default parameters")
-        return {"best_params": get_default_parameters(strategy_name)}
+    if not parameter_grid:
+        default_parameters = get_default_parameters(strategy_name)
+        return {
+            "best_params": default_parameters,
+            "best_score": 0.0,
+            "best_portfolio": None,
+            "tested_combinations": 0,
+            "objective": objective,
+        }
 
-    print(f"🎯 Optimizing {strategy_name} with {len(param_grid)} parameters")
+    expanded_grid = expand_parameter_grid(parameter_grid)
+    default_parameters = get_default_parameters(strategy_name)
 
-    # Expand parameter grid (supports start/end/step format)
-    expanded_grid = expand_parameter_grid(param_grid)
-
-    # Get default parameters as base
-    default_params = get_default_parameters(strategy_name)
-    best_params = default_params.copy() if default_params else {}
-    best_score = -float("inf")
-    best_portfolio = None
-
-    # Generate parameter combinations
-    param_names = list(expanded_grid.keys())
-    param_values = list(expanded_grid.values())
-    combinations = list(product(*param_values))
+    parameter_names = list(expanded_grid.keys())
+    parameter_values = list(expanded_grid.values())
+    combinations = list(product(*parameter_values))
 
     total_combinations = len(combinations)
-    test_limit = min(total_combinations, MAX_PARAM_COMBINATIONS)
+    limit = min(total_combinations, max_combinations) if max_combinations else total_combinations
 
-    print(f"📊 Testing {test_limit} of {total_combinations} parameter combinations...")
-    if combinations:
-        print(f"   First combo to test: {dict(zip(param_names, combinations[0]))}")
+    best_score = -float("inf")
+    best_parameters = default_parameters.copy() if default_parameters else {}
+    best_portfolio = None
 
     success_count = 0
     failure_count = 0
 
-    for idx, combo in enumerate(combinations[:test_limit]):
-        test_params = best_params.copy()
-        for name, value in zip(param_names, combo):
-            test_params[name] = value
+    for combination in combinations[:limit]:
+        test_parameters = best_parameters.copy()
+        for name, value in zip(parameter_names, combination):
+            test_parameters[name] = value
 
         try:
-            portfolio = create_portfolio(strategy_name, data, test_params)
+            portfolio = create_portfolio(strategy_name, data, test_parameters)
+            score = _extract_stat(portfolio.stats(), objective)
 
-            if portfolio is None:
+            if score is not None:
+                success_count += 1
+                if score > best_score:
+                    best_score = score
+                    best_parameters = test_parameters.copy()
+                    best_portfolio = portfolio
+            else:
                 failure_count += 1
-                if failure_count <= 3:
-                    print(f"   ⚠️ Combo {idx + 1}: create_portfolio returned None")
-                    print(f"      Params: {test_params}")
-                continue
-
-            stats = portfolio.stats()
-            if stats is None:
-                failure_count += 1
-                continue
-
-            try:
-                sharpe = (
-                    stats["Sharpe Ratio"] if "Sharpe Ratio" in stats.index else None
-                )
-                if sharpe is None or pd.isna(sharpe) or not np.isfinite(float(sharpe)):
-                    failure_count += 1
-                    if failure_count <= 3:
-                        print(f"   ⚠️ Combo {idx + 1}: Invalid Sharpe Ratio")
-                        print(f"      Params: {test_params}")
-                    continue
-                score = float(sharpe)
-            except (KeyError, TypeError, ValueError):
-                failure_count += 1
-                continue
-
-            if score > best_score:
-                best_score = score
-                best_params = test_params.copy()
-                best_portfolio = portfolio
-
-            success_count += 1
-
-        except Exception as e:
+        except Exception:
             failure_count += 1
-            if failure_count <= 3:
-                print(f"   ❌ Combo {idx + 1} CRASHED: {test_params}")
-                print(f"      Error: {type(e).__name__}: {str(e)[:200]}")
-                import traceback
-
-                print(f"      Traceback: {traceback.format_exc()[:500]}")
-            continue
-
-    if best_portfolio is not None:
-        print(
-            f"✅ Best parameters found (Sharpe: {best_score:.3f}) - {success_count}/{test_limit} succeeded"
-        )
-    else:
-        print(
-            f"⚠️ No successful parameter combinations found ({failure_count}/{test_limit} failed)"
-        )
 
     return {
-        "best_params": best_params,
-        "best_score": best_score,
+        "best_params": best_parameters,
+        "best_score": best_score if np.isfinite(best_score) else 0.0,
         "best_portfolio": best_portfolio,
-        "tested_combinations": test_limit,
+        "tested_combinations": limit,
+        "success_count": success_count,
+        "failure_count": failure_count,
+        "objective": objective,
     }
 
 
-def get_strategy_return(strategy_name: str, data, params: Dict) -> float:
-    """Get actual strategy return with safe null handling. Accepts DataFrame or Dict."""
+def get_strategy_return(strategy_name: str, data: Any, parameters: Dict[str, Any]) -> float:
+    """Get total strategy return percentage."""
     from vectorflow.core.portfolio_builder import create_portfolio
 
-    portfolio = create_portfolio(strategy_name, data, params)
-    if portfolio is None:
-        return 0.0
+    portfolio = create_portfolio(strategy_name, data, parameters)
+    metrics = extract_portfolio_metrics(portfolio)
+    return metrics.get("total_return", 0.0)
 
-    stats = portfolio.stats()
-    if stats is None:
-        return 0.0
 
-    try:
-        value = stats["Total Return [%]"] if "Total Return [%]" in stats.index else 0.0
-        return float(value) if pd.notna(value) and np.isfinite(float(value)) else 0.0
-    except (KeyError, TypeError, ValueError):
-        return 0.0
+def analyze_optimization(portfolio: vbt.Portfolio, metric: str = "Calmar Ratio") -> Tuple[Any, pd.DataFrame]:
+    """Rank a broadcast optimization portfolio by any vbt metric.
+
+    Intended for a vbt Portfolio whose columns are a MultiIndex of parameter
+    combinations (vbt's native parameter-broadcasting output). Flattens the
+    parameter index into columns, computes the core metrics, and returns the
+    best run plus the full ranking table. Pure function: it returns data and
+    leaves formatting/printing to the caller.
+
+    Args:
+        portfolio: vbt Portfolio, typically from a broadcast parameter sweep.
+        metric: stats column to maximize, e.g. "Calmar Ratio", "Sharpe Ratio",
+            "Total Return [%]", "Sortino Ratio".
+
+    Returns:
+        (best_run, stats_df): the winning row and the full table with the
+        parameters flattened into columns.
+    """
+    stats = pd.DataFrame(
+        {
+            "Total Return [%]": portfolio.total_return(),
+            "Max Drawdown [%]": portfolio.max_drawdown(),
+            "Sharpe Ratio": portfolio.sharpe_ratio(),
+            "Calmar Ratio": portfolio.calmar_ratio(),
+            "Sortino Ratio": portfolio.sortino_ratio(),
+            "Win Rate [%]": portfolio.trades.win_rate(),
+        }
+    )
+
+    # Flatten the parameter MultiIndex into ordinary columns.
+    if isinstance(stats.index, pd.MultiIndex):
+        stats = stats.reset_index()
+
+    if metric not in stats.columns:
+        raise ValueError(
+            f"Objective metric '{metric}' not present. Available: {list(stats.columns)}"
+        )
+
+    best_run = stats.loc[stats[metric].idxmax()]
+    return best_run, stats

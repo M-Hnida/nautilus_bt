@@ -10,10 +10,15 @@ vectorflow/
 │   ├── config_manager.py         
 │   ├── data_loader.py            
 │   └── portfolio_builder.py      
-├── strategies/              
-│   ├── vol_breakout.py           
-│   ├── ema_rsi_trend.py          
-│   └── strategy_template.py      
+├── strategies/
+│   ├── vaa.py
+│   ├── paa.py
+│   ├── risk_parity.py
+│   ├── ts_momentum.py
+│   ├── xsm.py
+│   ├── liquidation_flush.py
+│   ├── diversified_hold.py       # Benchmark baseline
+│   └── strategy_template.py
 ├── optimization/            
 │   └── grid_search.py            
 ├── validation/             
@@ -100,8 +105,8 @@ pip install -e .
 
 ```bash
 python -m vectorflow.cli                    # Mode interactif
-python -m vectorflow.cli vol_breakout       # Exécution directe
-python -m vectorflow.cli vol_breakout --full # Analyse complète
+python -m vectorflow.cli vaa                # Exécution directe
+python -m vectorflow.cli vaa --full         # Analyse complète
 ```
 
 ## API
@@ -111,7 +116,7 @@ from vectorflow import create_portfolio, load_ohlc_csv
 from vectorflow.visualization.indicators import add_trade_signals
 
 data = load_ohlc_csv("data/ohlc.csv")
-portfolio = create_portfolio("vol_breakout", data, params)
+portfolio = create_portfolio("vaa", data, params)
 
 fig = portfolio.plot()
 fig = add_trade_signals(portfolio, fig)
@@ -132,8 +137,10 @@ parameters:
 csv_path: "data/ohlc.csv"
 
 optimization_grid:
-  entry_threshold: [0.3, 0.7, 0.1]
-  stop_atr_mult: [1.5, 3.0, 0.5]
+  # Discrete values: a list is always taken literally
+  entry_threshold: [0.3, 0.5, 0.7]
+  # Range: use the explicit start/end/step dict
+  stop_atr_mult: {start: 1.5, end: 3.0, step: 0.5}
 ```
 
 ## Dépendances

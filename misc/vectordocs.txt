@@ -35,6 +35,117 @@ vbt.settings.numba['cache'] = True
 vbt.settings.numba['parallel'] = True
 ```
 
+## Multi-Asset Portfolio Construction (Official Patterns)
+
+### Critical Semantics: NaN vs 0.0 Weight Values
+
+| Value | Behavior |
+|-------|----------|
+| `np.nan` | **No action** — hold current position (do nothing) |
+| `0.0` | **Close position** — sell everything |
+| `0.5` | **Rebalance to 50%** of total portfolio value |
+
+### Canonical Multi-Asset Pattern (from PortfolioOptimization.ipynb)
+
+```python
+# Initialize with NaN (NOT 0.0!) — NaN means "do nothing"
+size = np.full_like(price, np.nan)
+size[0, :] = [0.6, 0.4]  # Set weights only at rebalance dates
+
+pf = vbt.Portfolio.from_orders(
+    close=price,
+    size=size,
+    size_type='targetpercent',   # % of TOTAL portfolio value
+    group_by=True,               # all assets = one portfolio
+    cash_sharing=True,           # shared cash account
+    call_seq='auto'              # CRITICAL: sell before buy on rebalance
+)
+```
+
+### Monthly Rebalancing Pattern
+
+```python
+# Rebalance mask — first day of each month
+rb_mask = ~price.index.to_period('m').duplicated()
+
+rb_size = np.full_like(price, np.nan)      # NaN everywhere = hold
+rb_size[rb_mask, :] = weights_array        # Only set weights at rebalance dates
+
+rb_pf = vbt.Portfolio.from_orders(
+    close=price,
+    size=rb_size,
+    size_type='targetpercent',
+    group_by=True,
+    cash_sharing=True,
+    call_seq='auto'              # CRITICAL: sell before buy
+)
+```
+
+### size_type Reference
+
+| size_type | Formula (from nb.py) | Use Case |
+|-----------|------|----------|
+| `Percent` | `size * (2 * asset_value + free_cash)` | % of available capital for this trade |
+| `TargetPercent` | `size * value_now - asset_value_now` | Target % of total portfolio value |
+| `TargetValue` | `size - asset_value_now` | Target $ value of position |
+| `Amount` | literal share count | Fixed share orders |
+
+### Required Parameters for Multi-Asset Rebalancing
+
+| Parameter | Purpose | Required? |
+|-----------|---------|-----------|
+| `group_by=True` | All columns = one portfolio | YES for multi-asset |
+| `cash_sharing=True` | Shared cash across assets | YES for multi-asset |
+| `call_seq='auto'` | Sell before buy during rebalancing | YES for rebalancing |
+| `val_price` | Price used for position valuation | Optional (use fshift(1) to avoid lookahead) |
+
+### Pairs Trading Pattern (from PairsTrading.ipynb)
+
+```python
+pf = vbt.Portfolio.from_orders(
+    close=vbt_close_price,
+    size=vbt_order_size,                    # [+0.5, -0.5] for long/short legs
+    price=vbt_open_price,                   # execute at open
+    size_type='targetpercent',
+    val_price=vbt_close_price.vbt.fshift(1),# previous close for valuation
+    init_cash=CASH,
+    fees=COMMPERC,
+    cash_sharing=True,
+    group_by=True,
+    call_seq='auto'
+)
+```
+
+### Fee Drag Solutions
+
+```python
+# Solution 1: Threshold rebalancing (only when drift > X%)
+drift = (current_weights - target_weights).abs().max()
+rebalance = drift > 0.05  # 5% drift threshold
+
+# Solution 2: Step-function discretization
+clean_weights = (raw_weights // 0.05) * 0.05  # Floor to nearest 5%
+
+# Solution 3: Monthly-only rebalancing (see pattern above)
+```
+
+### Grid Strategy Pattern (accumulate positions)
+
+```python
+pf = vbt.Portfolio.from_signals(
+    close=price,
+    entries=entries,
+    exits=exits,
+    size=size_per_order,        # fixed $ per grid fill
+    size_type='value',
+    accumulate=True,            # KEY: allow adding to position
+    init_cash=10000,
+    fees=0.001
+)
+```
+
+---
+
 ## Fonctionnement de VectorBT
 
 ### Philosophie vectorisée

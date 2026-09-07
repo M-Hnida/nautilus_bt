@@ -1,13 +1,16 @@
 parameters:
-  signal_window: 50
-  vol_lookback: 20
-  vol_threshold: 2.0
+  vol_lookback: 30          # rolling window (bars) for inverse-volatility weighting
+  rebalance_freq: "M"       # pandas period rule for rebalancing ("W" weekly, "M" monthly)
   initial_cash: 100000
   fee: 0.0005
+  freq: "1h"                # data frequency (drives labels/annualization)
 
-csv_path: []
+# Multi-asset universe: BTC/ETH/SOL perpetuals (aligned 1h bars)
+csv_path:
+  - "BTCUSDT_1h_futures_with_funding.csv"
+  - "ETHUSDT_1h_futures_with_funding.csv"
+  - "SOLUSDT_1h_futures_with_funding.csv"
 
 optimization_grid:
-  signal_window: [30, 100, 10]
-  vol_lookback: [10, 50, 10]
-  vol_threshold: [1.5, 3.0, 0.5]
+  vol_lookback: {start: 10, end: 60, step: 10}
+  rebalance_freq: ["W", "M"]

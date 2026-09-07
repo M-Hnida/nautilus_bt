@@ -2,43 +2,41 @@
 """
 VectorFlow CLI & Strategy Engine
 ================================
-
-This module serves as the main entry point and orchestration engine for the
-VectorFlow trading system. It handles:
-1. User interaction (CLI)
-2. Strategy orchestration (Backtesting, Optimization, Validation)
-3. Result aggregation and reporting
-
-The design follows a clean separation between the `StrategyEngine` (logic)
-and the `CLI` (user interface).
+Main entry point and orchestration engine for the VectorFlow trading system.
+Encapsulates data loading, backtesting, optimization, and validation pipelines.
 """
 
-import sys
-import os
+import argparse
+from datetime import timedelta
 import logging
-import warnings
-from typing import Dict, Any, List
+import os
+import sys
 from types import SimpleNamespace
+from typing import Any, Dict, List, Optional
+import warnings
+import pandas as pd
+import vectorbt as vbt
 
-
-# Core Imports
+from vectorflow.core.binance_client import (
+    build_hourly_frame,
+    load_or_fetch_perpetual_data,
+    make_synthetic_data,
+)
 from vectorflow.core.config_manager import load_strategy_config
-from vectorflow.core.data_loader import load_ohlc_csv
+from vectorflow.core.data_loader import load_ohlc_csv, load_ohlc_with_funding_csv, symbol_from_path
+from vectorflow.core.paths import DATA_DIRECTORY, get_data_path
 from vectorflow.core.portfolio_builder import (
     create_portfolio,
-    get_optimization_grid,
     get_available_strategies,
+    get_optimization_grid,
 )
-
-# Analysis Modules
-from vectorflow.validation.walk_forward import run_walkforward_analysis
 from vectorflow.optimization.grid_search import run_optimization
 from vectorflow.optimization.param_monte_carlo import run_monte_carlo_analysis
-from vectorflow.validation.path_randomization import run_path_randomization_mc
 from vectorflow.utils.config_validator import quick_validate
+from vectorflow.validation.path_randomization import run_path_randomization_mc
+from vectorflow.validation.walk_forward import run_walkforward_analysis
 from vectorflow.visualization.plotters import plot_comprehensive_analysis
 
-# Configuration
 warnings.filterwarnings("ignore")
 logging.basicConfig(
     level=logging.INFO,
@@ -47,97 +45,114 @@ logging.basicConfig(
 )
 logger = logging.getLogger("VectorFlow")
 
+TIME_RANGE_DAYS = {
+    "3m": 90,
+    "6m": 180,
+    "1y": 365,
+    "2y": 730,
+}
+
 
 class StrategyEngine:
-    """
-    The core engine responsible for running trading strategies.
-    It encapsulates the complexity of data loading, backtesting, optimization,
-    and validation pipelines.
-    """
+    """Core engine responsible for data loading, backtesting, and validation."""
 
-    def __init__(self, strategy_name: str):
+    def __init__(self, strategy_name: str, use_demo_data: bool = False, seed: Optional[int] = None):
         self.strategy_name = strategy_name
+        self.use_demo_data = use_demo_data
+        self.seed = seed
         self.config = self._load_config()
-        self.data = {}
         self.primary_data = None
-        self.primary_symbol = None
-        self.primary_timeframe = None
 
     def _load_config(self) -> Dict[str, Any]:
-        """Load and validate strategy configuration."""
-        raw_config = load_strategy_config(self.strategy_name) or {}
+        try:
+            raw_config = load_strategy_config(self.strategy_name) or {}
+        except FileNotFoundError:
+            logger.warning(
+                f"No config file for '{self.strategy_name}'; running with built-in strategy "
+                f"defaults. Add config/{self.strategy_name}.yaml to set parameters and data."
+            )
+            raw_config = {}
+
         config = raw_config.copy()
         config["name"] = self.strategy_name
 
-        # Quick validation (non-blocking)
         if not quick_validate(self.strategy_name, config, auto_fix=False):
-            logger.warning(
-                f"Configuration for '{self.strategy_name}' has potential issues."
-            )
+            logger.warning(f"Configuration for '{self.strategy_name}' has potential validation warnings.")
 
         return config
 
-    def load_data(self, time_range: str = None, end_date: str = None):
-        """Load data required for the strategy from CSV files."""
-        logger.info(
-            f"Loading data for {self.strategy_name} ({time_range or 'Full History'})..."
-        )
+    def load_data(self, time_range: Optional[str] = None):
+        """Load required dataset, supporting synthetic demo data, CSV files, and Binance futures."""
+        logger.info(f"Loading data for {self.strategy_name} ({time_range or 'Full History'})...")
 
-        # Get CSV paths from config
+        if self.use_demo_data:
+            logger.info("Using synthetic BTC perpetual data (demo mode)...")
+            px, funding = make_synthetic_data()
+            self.primary_data = build_hourly_frame(px, funding)
+            return
+
+        if self.strategy_name == "liquidation_flush":
+            symbol = self.config.get("data", {}).get("symbol", "BTCUSDT")
+            cache_file = DATA_DIRECTORY / f"{symbol}_1h_futures_with_funding.csv"
+            if cache_file.exists():
+                logger.info(f"Loading cached perpetual data from {cache_file}...")
+                self.primary_data = load_ohlc_with_funding_csv(cache_file)
+            else:
+                try:
+                    logger.info(f"Fetching {symbol} futures and funding data from Binance...")
+                    self.primary_data = load_or_fetch_perpetual_data(symbol=symbol, years=3.0)
+                except Exception as net_error:
+                    logger.warning(f"Failed to fetch live data ({net_error}). Falling back to synthetic demo data.")
+                    px, funding = make_synthetic_data()
+                    self.primary_data = build_hourly_frame(px, funding)
+            return
+
+        # Standard CSV discovery from config
         csv_paths = self.config.get("csv_path", [])
         if not csv_paths:
             csv_paths = self.config.get("parameters", {}).get("csv_path", [])
+        if not csv_paths and "data" in self.config and "path" in self.config["data"]:
+            csv_paths = [self.config["data"]["path"]]
 
         if isinstance(csv_paths, str):
             csv_paths = [csv_paths]
 
         if not csv_paths:
-            # Auto-discover CSV files in data/ directory
-            data_dir = "data"
-            if os.path.exists(data_dir):
-                csv_paths = [
-                    os.path.join(data_dir, f)
-                    for f in os.listdir(data_dir)
-                    if f.endswith(".csv")
-                ]
+            if DATA_DIRECTORY.exists():
+                csv_paths = [str(f) for f in DATA_DIRECTORY.glob("*.csv")]
 
         if not csv_paths:
-            raise ValueError(
-                "No CSV files specified in config and none found in data/ directory"
-            )
+            raise ValueError(f"No CSV data files configured or found for {self.strategy_name}.")
 
-        # Calculate start_date from time_range
-        start_date = None
-        if time_range:
-            from datetime import datetime, timedelta
+        # Load every configured CSV. A single file yields one OHLC DataFrame;
+        # multiple files yield a {symbol: DataFrame} panel so cross-sectional
+        # strategies actually see the full universe instead of one arbitrary file.
+        loaded_frames: Dict[str, pd.DataFrame] = {}
+        for csv_path in csv_paths:
+            target_csv = get_data_path(csv_path)
+            frame = load_ohlc_csv(target_csv)
 
-            now = datetime.now()
-            if time_range == "3m":
-                start_date = now - timedelta(days=90)
-            elif time_range == "6m":
-                start_date = now - timedelta(days=180)
-            elif time_range == "1y":
-                start_date = now - timedelta(days=365)
-            elif time_range == "2y":
-                start_date = now - timedelta(days=730)
-            # "Full History" results in start_date=None
+            # Apply time_range anchored to each frame's latest available timestamp
+            if time_range and time_range in TIME_RANGE_DAYS:
+                days = TIME_RANGE_DAYS[time_range]
+                end_timestamp = frame.index.max()
+                start_timestamp = end_timestamp - timedelta(days=days)
+                frame = frame[frame.index >= start_timestamp]
 
-        # Just load the first CSV file (simplest approach)
-        # Strategies can handle multi-asset if needed via config
-        try:
-            self.primary_data = load_ohlc_csv(csv_paths[0], start_date=start_date)
+            loaded_frames[symbol_from_path(target_csv)] = frame
+
+        if len(loaded_frames) == 1:
+            self.primary_data = next(iter(loaded_frames.values()))
             logger.info(f"[OK] Loaded {len(self.primary_data)} bars from {csv_paths[0]}")
-        except Exception as e:
-            raise ValueError(f"Failed to load data from {csv_paths[0]}: {e}")
+        else:
+            self.primary_data = loaded_frames
+            bar_counts = ", ".join(f"{symbol}={len(frame)}" for symbol, frame in loaded_frames.items())
+            logger.info(f"[OK] Loaded multi-asset panel ({len(loaded_frames)} symbols): {bar_counts}")
 
-    def run_backtest(self, params: Dict[str, Any]):
-        """Run backtest with current parameters."""
-        try:
-            portfolio = create_portfolio(self.strategy_name, self.primary_data, params)
-            return portfolio
-        except Exception as e:
-            logger.error(f"Backtest failed: {e}")
-            raise
+    def run_backtest(self, parameters: Dict[str, Any]) -> vbt.Portfolio:
+        """Run backtest with given parameters."""
+        portfolio = create_portfolio(self.strategy_name, self.primary_data, parameters)
+        return portfolio
 
     def run_optimization(self) -> Dict[str, Any]:
         """Run parameter optimization."""
@@ -147,45 +162,36 @@ class StrategyEngine:
             logger.warning("No optimization grid found. Skipping.")
             return {}
 
-        return run_optimization(self.strategy_name, self.primary_data, grid)
+        objective = self.config.get("optimization_objective", "Sharpe Ratio")
+        return run_optimization(self.strategy_name, self.primary_data, grid, objective=objective)
 
-    def run_monte_carlo(self, params: Dict[str, Any]) -> Dict[str, Any]:
+    def run_monte_carlo(self, parameters: Dict[str, Any]) -> Dict[str, Any]:
         """Run Monte Carlo parameter sensitivity analysis."""
         logger.info("[MC] Running Parameter Monte Carlo Analysis...")
-        return run_monte_carlo_analysis(self.primary_data, self.strategy_name, params)
+        return run_monte_carlo_analysis(self.primary_data, self.strategy_name, parameters, seed=self.seed)
 
-    def run_path_monte_carlo(self, portfolio) -> Dict[str, Any]:
+    def run_path_monte_carlo(self, portfolio: vbt.Portfolio) -> Dict[str, Any]:
         """Run Path Randomization Monte Carlo analysis."""
         logger.info("[MC] Running Path Monte Carlo Analysis...")
-        return run_path_randomization_mc(portfolio)
+        return run_path_randomization_mc(portfolio, seed=self.seed)
 
-    def run_walk_forward(self, params: Dict[str, Any]) -> Dict[str, Any]:
+    def run_walk_forward(self, parameters: Dict[str, Any]) -> Dict[str, Any]:
         """Run Walk-Forward analysis."""
         logger.info("[WF] Running Walk-Forward Analysis...")
-        wf_context = SimpleNamespace(
+        context = SimpleNamespace(
             name=self.strategy_name,
-            parameters=params,
+            parameters=parameters,
             get_required_timeframes=lambda: ["1h"],
         )
-        return run_walkforward_analysis(wf_context, self.primary_data)
+        return run_walkforward_analysis(context, self.primary_data)
 
-    def run_pipeline(self, mode: str = "full") -> Dict[str, Any]:
-        """
-        Execute the full analysis pipeline based on the selected mode.
-
-        Modes:
-        - 'fast': Backtest only (default params)
-        - 'full': Optimization -> Backtest -> Param MC -> WF
-        - 'param_monte_carlo': Optimization -> Param MC
-        - 'path_monte_carlo': Backtest -> Path MC
-        - 'walkforward': Optimization -> WF
-        """
+    def run_pipeline(self, mode: str = "fast") -> Dict[str, Any]:
+        """Execute backtesting, optimization, and validation pipeline."""
         results = {"success": False, "config": self.config, "results": {}}
 
         try:
-            # 1. Initial Backtest (Default Params)
-            default_params = self.config.get("parameters", {})
-            default_portfolio = self.run_backtest(default_params)
+            default_parameters = self.config.get("parameters", {})
+            default_portfolio = self.run_backtest(default_parameters)
             results["results"]["default_portfolio"] = default_portfolio
 
             if mode == "fast":
@@ -193,68 +199,67 @@ class StrategyEngine:
                 results["success"] = True
                 return results
 
-            # 2. Optimization (Required for Full, Param MC, WF)
-            optimized_params = default_params.copy()
+            optimized_parameters = default_parameters.copy()
             if mode in ["full", "param_monte_carlo", "walkforward"]:
                 opt_results = self.run_optimization()
                 if opt_results.get("best_params"):
-                    optimized_params.update(opt_results["best_params"])
+                    optimized_parameters.update(opt_results["best_params"])
                 results["results"]["optimization"] = opt_results
 
-            # 3. Optimized Backtest
-            optimized_portfolio = self.run_backtest(optimized_params)
+            optimized_portfolio = self.run_backtest(optimized_parameters)
             results["results"]["optimized_portfolio"] = optimized_portfolio
 
-            # 4. Advanced Analysis
             if mode in ["full", "param_monte_carlo"]:
-                results["results"]["monte_carlo"] = self.run_monte_carlo(
-                    optimized_params
-                )
+                results["results"]["param_monte_carlo"] = self.run_monte_carlo(optimized_parameters)
 
-            if mode == "path_monte_carlo":
-                # Use the optimized portfolio for path randomization
-                results["results"]["monte_carlo"] = self.run_path_monte_carlo(
-                    optimized_portfolio
-                )
+            if mode in ["full", "path_monte_carlo"]:
+                results["results"]["path_monte_carlo"] = self.run_path_monte_carlo(optimized_portfolio)
+
+            if "path_monte_carlo" in results["results"]:
+                results["results"]["monte_carlo"] = results["results"]["path_monte_carlo"]
+            elif "param_monte_carlo" in results["results"]:
+                results["results"]["monte_carlo"] = results["results"]["param_monte_carlo"]
 
             if mode in ["full", "walkforward"]:
-                results["results"]["walkforward"] = self.run_walk_forward(
-                    optimized_params
-                )
+                results["results"]["walkforward"] = self.run_walk_forward(optimized_parameters)
 
-            # 5. Visualization
             self._generate_plots(results["results"], mode)
-
             results["success"] = True
             return results
 
-        except Exception as e:
+        except Exception as error:
             logger.exception("Pipeline execution failed")
-            results["error"] = str(e)
+            results["error"] = str(error)
             return results
 
-    def _generate_plots(self, results_dict: Dict, mode: str):
-        """Generate all relevant plots."""
-        logger.info("[PLOT] Generating Visualizations...")
-
-        # Get portfolio to plot (prefer optimized over default)
-        portfolio = results_dict.get("optimized_portfolio") or results_dict.get(
-            "default_portfolio"
-        )
-
+    def _generate_plots(self, results_dict: Dict[str, Any], mode: str):
+        """Generate visualizations for portfolio."""
+        default_portfolio = results_dict.get("default_portfolio")
+        optimized_portfolio = results_dict.get("optimized_portfolio")
+        portfolio = optimized_portfolio or default_portfolio
         if portfolio:
-            plot_comprehensive_analysis(
-                {self.strategy_name: portfolio},
-                self.strategy_name,
-                mc_results=results_dict.get("monte_carlo"),
-                wf_results=results_dict.get("walkforward"),
+            # Pass the pre-optimization portfolio too (only when optimization ran
+            # and produced a distinct result) so the default-vs-optimized
+            # comparison chart renders.
+            comparison = (
+                {self.strategy_name: default_portfolio}
+                if optimized_portfolio is not None and default_portfolio is not None
+                else None
             )
+            try:
+                plot_comprehensive_analysis(
+                    {self.strategy_name: portfolio},
+                    self.strategy_name,
+                    mc_results=results_dict.get("monte_carlo"),
+                    wf_results=results_dict.get("walkforward"),
+                    default_portfolios=comparison,
+                )
+            except Exception as plot_err:
+                logger.warning(f"Could not render plots: {plot_err}")
 
 
 class CLI:
-    """
-    Handles user interaction and command-line arguments.
-    """
+    """User-facing command line interface."""
 
     @staticmethod
     def get_user_choice(options: List[str], prompt: str) -> int:
@@ -262,47 +267,38 @@ class CLI:
             try:
                 choice = input(f"{prompt} (1-{len(options)}): ").strip()
                 if not choice:
-                    return 0  # Default
-                idx = int(choice) - 1
-                if 0 <= idx < len(options):
-                    return idx
-                print(f"[ERR] Invalid choice. Please enter 1-{len(options)}")
+                    return 0
+                index = int(choice) - 1
+                if 0 <= index < len(options):
+                    return index
+                print(f"[ERR] Invalid choice. Enter 1-{len(options)}")
             except ValueError:
-                print("❌ Please enter a number.")
+                print("Invalid input. Please enter a valid number.")
 
     @staticmethod
     def interactive_mode():
         print("\n>> VectorFlow Strategy Runner")
         print("=============================")
 
-        # 1. Select Strategy
         strategies = get_available_strategies()
         if not strategies:
-            print("[ERR] No strategies found in 'vectorflow/strategies/'")
+            print("[ERR] No strategies registered.")
             return
 
         print("\nAvailable Strategies:")
-        for i, s in enumerate(strategies, 1):
-            print(f"{i}. {s}")
+        for idx, strategy in enumerate(strategies, 1):
+            print(f"{idx}. {strategy}")
 
-        s_idx = CLI.get_user_choice(strategies, "Select Strategy")
-        strategy_name = strategies[s_idx]
+        strategy_idx = CLI.get_user_choice(strategies, "Select Strategy")
+        strategy_name = strategies[strategy_idx]
 
-        # 2. Select Time Range
-        print("\nTime Range:")
         ranges = ["3m", "6m", "1y", "2y", "Full History"]
-        for i, r in enumerate(ranges, 1):
-            print(f"{i}. {r}")
+        print("\nTime Range:")
+        for idx, r in enumerate(ranges, 1):
+            print(f"{idx}. {r}")
+        range_idx = CLI.get_user_choice(ranges, "Select Range (Default: 2y)")
+        selected_range = ranges[range_idx] if range_idx < 4 else None
 
-        t_idx = CLI.get_user_choice(ranges, "Select Range (Default: 2y)")
-        time_range = ranges[t_idx] if t_idx < 4 else None
-        if time_range == "Full History":
-            time_range = None
-        if not time_range and t_idx == 0:
-            time_range = "2y"  # Default handling
-
-        # 3. Select Mode
-        print("\nAnalysis Mode:")
         modes = [
             ("Quick Analysis (Backtest Only)", "fast"),
             ("Full Analysis (Opt + Param MC + WF)", "full"),
@@ -310,121 +306,119 @@ class CLI:
             ("Path Randomization Monte Carlo", "path_monte_carlo"),
             ("Walk-Forward", "walkforward"),
         ]
-        for i, (desc, _) in enumerate(modes, 1):
-            print(f"{i}. {desc}")
+        print("\nAnalysis Mode:")
+        for idx, (label, _) in enumerate(modes, 1):
+            print(f"{idx}. {label}")
 
-        m_idx = CLI.get_user_choice(modes, "Select Mode (Default: Quick)")
-        mode = modes[m_idx][1]
+        mode_idx = CLI.get_user_choice(modes, "Select Mode (Default: Quick)")
+        selected_mode = modes[mode_idx][1]
 
-        # Run
-        CLI.run(strategy_name, time_range, mode)
+        CLI.run(strategy_name, selected_range, selected_mode)
 
     @staticmethod
-    def run(strategy_name: str, time_range: str, mode: str):
+    def run(strategy_name: str, time_range: Optional[str], mode: str, use_demo_data: bool = False, seed: Optional[int] = None):
         print(f"\n>> Starting {mode.upper()} analysis for '{strategy_name}'...")
+        engine = StrategyEngine(strategy_name, use_demo_data=use_demo_data, seed=seed)
 
-        engine = StrategyEngine(strategy_name)
         try:
             engine.load_data(time_range=time_range)
             results = engine.run_pipeline(mode=mode)
 
             if results["success"]:
-                # For fast mode, just print stats and beta
-                if mode == "fast":
-                    pf = results["results"].get("optimized_portfolio") or results[
-                        "results"
-                    ].get("default_portfolio")
-                    if pf:
-                        print("\n" + "=" * 60)
-                        print("PERFORMANCE SUMMARY")
-                        print("=" * 60)
-                        print(pf.stats())
-                        print(f"\nBeta: {pf.beta():.3f}")
-                        print("=" * 60)
-                else:
-                    CLI.print_summary(results["results"])
+                CLI.print_summary(results["results"])
                 print("\n[OK] Analysis Completed Successfully!")
             else:
                 print(f"\n[ERR] Analysis Failed: {results.get('error')}")
-
         except KeyboardInterrupt:
-            print("\n[!] Analysis interrupted by user.")
-        except Exception as e:
-            logger.exception("Critical Error")
-            print(f"\n[ERR] Critical Error: {e}")
+            print("\n[!] Interrupted by user.")
+        except Exception as err:
+            logger.exception("Execution error")
+            print(f"\n[ERR] Execution Error: {err}")
 
     @staticmethod
-    def print_summary(results: Dict):
-        """Print a nice summary of the results."""
+    def print_summary(results: Dict[str, Any]):
         print("\n" + "=" * 60)
         print("PERFORMANCE SUMMARY")
         print("=" * 60)
 
-        # Get portfolio (prefer optimized over default)
-        pf = results.get("optimized_portfolio") or results.get("default_portfolio")
-
-        if not pf:
+        portfolio = results.get("optimized_portfolio") or results.get("default_portfolio")
+        if not portfolio:
             print("No portfolio results to display.")
             return
 
-        # Get close prices for Buy & Hold benchmark
-        close = pf.close
-        
-        # Calculate Buy & Hold benchmark
-        import vectorbt as vbt
-        init_cash = pf.init_cash
-        bh_portfolio = vbt.Portfolio.from_holding(
-            close=close, 
-            init_cash=init_cash,
-            fees=pf.fees,
-            freq=pf.freq,
-        )
-        bh_return = bh_portfolio.total_return() * 100
-        strategy_return = pf.total_return() * 100
-        excess_return = strategy_return - bh_return
-        
-        # Print strategy metrics
-        print(f"Return: {strategy_return:.2f}%")
-        print(f"Sharpe: {pf.sharpe_ratio():.3f}")
-        print(f"Max DD: {pf.max_drawdown() * 100:.2f}%")
+        strategy_return = portfolio.total_return() * 100.0
+        print(f"Total Return: {strategy_return:.2f}%")
+        print(f"Sharpe Ratio: {portfolio.sharpe_ratio():.3f}")
+        print(f"Max Drawdown: {abs(portfolio.max_drawdown() * 100.0):.2f}%")
 
-        # Win rate and trades
-        trades_count = len(pf.trades.records)
+        trades_count = len(portfolio.trades.records)
         if trades_count > 0:
-            win_rate = pf.stats.get("Win Rate")
-            print(f"Win Rate: {win_rate:.1f}%")
-            print(f"Trades: {trades_count}")
+            win_rate = portfolio.trades.win_rate() * 100.0
+            print(f"Win Rate:     {win_rate:.1f}%")
+            print(f"Total Trades: {trades_count}")
         else:
-            raise ValueError("No trades found in portfolio.")
+            print("Total Trades: 0")
 
-        # Buy & Hold comparison
-        print("-" * 60)
-        beat_bh = "[WIN]" if strategy_return > bh_return else "[LOSE]"
-        print(f"Buy & Hold: {bh_return:.2f}%")
-        print(f"Strategy vs B&H: {excess_return:+.2f}% {beat_bh}")
-        
-        print("\n" + "=" * 60)
+        # Holding benchmark
+        try:
+            holding_portfolio = vbt.Portfolio.from_holding(
+                close=portfolio.close,
+                init_cash=portfolio.init_cash,
+                fees=0.0,
+                freq=portfolio.wrapper.freq,
+            )
+            holding_return = holding_portfolio.total_return() * 100.0
+            excess_return = strategy_return - holding_return
+            benchmark_label = "[OUTPERFORM]" if strategy_return > holding_return else "[UNDERPERFORM]"
+            print("-" * 60)
+            print(f"Buy & Hold:   {holding_return:.2f}%")
+            print(f"Alpha:        {excess_return:+.2f}% {benchmark_label}")
+        except Exception:
+            pass
+
+        path_mc = results.get("path_monte_carlo")
+        if path_mc and "statistics" in path_mc:
+            stats_mc = path_mc["statistics"]
+            p_val = stats_mc.get("p_value_return", 1.0)
+            significance = "Statistically Significant (p < 0.05)" if p_val < 0.05 else "Not Statistically Significant (p >= 0.05)"
+            print("-" * 60)
+            print(f"Path Monte Carlo Null Hypothesis Edge Test:")
+            print(f"  P-value: {p_val:.4f} ({significance})")
+            print(f"  5th-95th Return Range: [{stats_mc.get('percentile_return_5', 0):.1f}%, {stats_mc.get('percentile_return_95', 0):.1f}%]")
+            print(f"  95% Worst-Case Drawdown: {stats_mc.get('percentile_max_dd_95', 0):.1f}%")
+
+        print("=" * 60)
 
 
 def main():
-    """Entry point."""
-    if len(sys.argv) > 1:
-        # Simple argument parsing for quick testing
-        # Usage: python cli.py <strategy_name> [--full]
-        strategy = sys.argv[1]
-        mode = "fast"
-        if "--full" in sys.argv:
-            mode = "full"
-        elif "--param-monte-carlo" in sys.argv:
-            mode = "param_monte_carlo"
-        elif "--path-monte-carlo" in sys.argv:
-            mode = "path_monte_carlo"
-        elif "--walkforward" in sys.argv:
-            mode = "walkforward"
+    parser = argparse.ArgumentParser(description="VectorFlow Strategy Execution Engine")
+    parser.add_argument("strategy", nargs="?", help="Strategy name to run")
+    parser.add_argument("--mode", choices=["fast", "full", "param_monte_carlo", "path_monte_carlo", "walkforward"], default="fast")
+    parser.add_argument("--full", action="store_true", help="Run full analysis pipeline")
+    parser.add_argument("--param-monte-carlo", action="store_true", help="Run parameter Monte Carlo")
+    parser.add_argument("--path-monte-carlo", action="store_true", help="Run path randomization Monte Carlo")
+    parser.add_argument("--walkforward", action="store_true", help="Run walk-forward analysis")
+    parser.add_argument("--range", dest="time_range", choices=["3m", "6m", "1y", "2y"], default=None)
+    parser.add_argument("--demo", action="store_true", help="Run on synthetic data (offline demo mode)")
+    parser.add_argument("--seed", type=int, default=None, help="Random seed for reproducible Monte Carlo runs")
 
-        CLI.run(strategy, "1y", mode)
-    else:
+    args = parser.parse_args()
+
+    if not args.strategy:
         CLI.interactive_mode()
+        return
+
+    mode = args.mode
+    if args.full:
+        mode = "full"
+    elif args.param_monte_carlo:
+        mode = "param_monte_carlo"
+    elif args.path_monte_carlo:
+        mode = "path_monte_carlo"
+    elif args.walkforward:
+        mode = "walkforward"
+
+    CLI.run(args.strategy, args.time_range, mode, use_demo_data=args.demo, seed=args.seed)
 
 
 if __name__ == "__main__":

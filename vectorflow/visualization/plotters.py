@@ -81,37 +81,77 @@ def create_visualizations(
 
 def render_figures(figures: Dict[str, go.Figure]) -> None:
     """
-    Helper function to display all figures in a Notebook environment.
-    Use this if you are not integrating into a Dashboard UI.
+    Helper function to display all figures.
+    Saves the figures as HTML in the plots/ directory to avoid blocking CLI execution.
     """
     if not figures:
         print("No figures generated.")
         return
 
-    print(f"Rendering {len(figures)} visualization(s)...")
+    from vectorflow.core.paths import PLOTS_DIRECTORY
+    PLOTS_DIRECTORY.mkdir(parents=True, exist_ok=True)
+    print(f"Saving {len(figures)} visualization(s) to '{PLOTS_DIRECTORY}' directory...")
     for name, fig in figures.items():
-        print(f"--- {name} ---")
-        fig.show()
+        filename = str(PLOTS_DIRECTORY / f"{name}.html")
+        try:
+            fig.write_html(filename)
+            print(f"Saved plot to {filename}")
+        except Exception as e:
+            print(f"⚠️  Could not save plot {name}: {e}")
+
 
 
 # --- Internal Plotting Logic ---
 
 
-def _plot_single_portfolio(portfolio: Any, name: str, strategy_name: str) -> go.Figure:
-    """Generates a plot for a single portfolio with trade connector lines."""
-    from vectorflow.visualization.indicators import add_trade_signals
+def _plot_single_portfolio(
+    portfolio: Any,
+    name: str,
+    strategy_name: str,
+    settings: Optional[Any] = None,
+) -> go.Figure:
+    """Generates a plot for a single portfolio with trade connector lines and TP/SL levels."""
+    from vectorflow.visualization.indicators import add_trade_signals, PlotSettings
 
     fig = portfolio.plot(template="plotly_dark")
 
-    # Add trade connector lines automatically
+    # Add trade connector lines, TP/SL levels, and indicators automatically
     try:
-        fig = add_trade_signals(portfolio, fig)
+        fig = add_trade_signals(portfolio, fig, settings=settings)
     except Exception as e:
-        # If adding trade signals fails, just continue with regular plot
         print(f"⚠️  Could not add trade signals: {e}")
 
     fig.update_layout(title=f"{strategy_name} - {name}", height=None, width=None)
     return fig
+
+
+def plot_portfolio_with_trades(
+    portfolio: Any,
+    strategy_name: str = "Strategy",
+    settings: Optional[Any] = None,
+    indicators: Optional[Dict[str, Any]] = None,
+    **kwargs: Any,
+) -> go.Figure:
+    """
+    Public entry point to generate a comprehensive dark-themed Plotly chart
+    with individual position threads, TP/SL projection brackets, and technical indicators.
+    """
+    from vectorflow.visualization.indicators import PlotSettings
+
+    if settings is None:
+        settings = PlotSettings(
+            indicators_overlay=indicators,
+            **kwargs,
+        )
+    elif indicators and not settings.indicators_overlay:
+        settings.indicators_overlay = indicators
+
+    return _plot_single_portfolio(
+        portfolio=portfolio,
+        name="Trades & Indicators",
+        strategy_name=strategy_name,
+        settings=settings,
+    )
 
 
 def _create_comparison_plot(
@@ -304,7 +344,7 @@ def _create_optimization_comparison(
     default_stats = _extract_stats_aggregate(results, "default_backtest")
     optimized_stats = _extract_stats_aggregate(results, "full_backtest")
 
-    if not default_stats or not optimized_stats:
+    if default_stats is None or optimized_stats is None:
         fig = go.Figure()
         fig.add_annotation(text="Insufficient data for comparison", showarrow=False)
         return fig
@@ -806,8 +846,59 @@ def _add_mc_comparison(fig: go.Figure, statistics: dict) -> None:
     )
 
 
+def plot_heatmap(
+    results_df: pd.DataFrame,
+    x_col: str,
+    y_col: str,
+    metric: str = "Calmar Ratio",
+) -> go.Figure:
+    """Build a 2-D parameter-surface heatmap from an optimization results table.
+
+    Args:
+        results_df: Table with parameter columns and a metric column (e.g. the
+            stats_df returned by optimization.grid_search.analyze_optimization).
+        x_col: Column for the X axis (a swept parameter).
+        y_col: Column for the Y axis (a swept parameter).
+        metric: Value column to visualize.
+
+    Returns:
+        A Plotly figure; the caller decides whether to render or save it.
+    """
+    if x_col not in results_df.columns or y_col not in results_df.columns:
+        raise ValueError(
+            f"Heatmap columns '{x_col}'/'{y_col}' not in results. "
+            f"Available: {results_df.columns.tolist()}"
+        )
+    if metric not in results_df.columns:
+        raise ValueError(f"Metric '{metric}' not in results columns.")
+
+    pivot = results_df.pivot(index=y_col, columns=x_col, values=metric)
+
+    fig = go.Figure(
+        data=go.Heatmap(
+            z=pivot.values,
+            x=pivot.columns,
+            y=pivot.index,
+            colorscale="Viridis",
+            colorbar=dict(title=metric),
+        )
+    )
+    fig.update_layout(
+        title=f"Optimization Heatmap: {metric} ({y_col} vs {x_col})",
+        xaxis_title=x_col,
+        yaxis_title=y_col,
+        template="plotly_dark",
+        height=600,
+    )
+    return fig
+
+
 def plot_comprehensive_analysis(
-    portfolios: Dict[str, Any], strategy_name: str, mc_results=None, wf_results=None
+    portfolios: Dict[str, Any],
+    strategy_name: str,
+    mc_results=None,
+    wf_results=None,
+    default_portfolios: Optional[Dict[str, Any]] = None,
 ) -> None:
     """Compatibility wrapper for old main.py calls."""
     results = {}
@@ -818,13 +909,18 @@ def plot_comprehensive_analysis(
     # We need to convert flat {'sym_tf': pf} to {'sym': {'tf': pf}}
     # Since we don't know the exact split, we'll use the key as symbol and '1h' as timeframe
     # This is a hack but sufficient for visualization which iterates over them
-    structured_portfolios = {}
-    for key, pf in portfolios.items():
-        if key not in structured_portfolios:
-            structured_portfolios[key] = {}
-        structured_portfolios[key]["1h"] = pf
+    def _structure(flat: Dict[str, Any]) -> Dict[str, Any]:
+        structured: Dict[str, Any] = {}
+        for key, pf in flat.items():
+            structured.setdefault(key, {})["1h"] = pf
+        return structured
 
-    results["full_backtest"] = structured_portfolios
+    results["full_backtest"] = _structure(portfolios)
+
+    # When the caller also supplies the pre-optimization portfolios, the
+    # default-vs-optimized comparison chart becomes available.
+    if default_portfolios:
+        results["default_backtest"] = _structure(default_portfolios)
 
     if mc_results:
         results["monte_carlo"] = mc_results

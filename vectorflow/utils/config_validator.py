@@ -15,38 +15,22 @@ logger = logging.getLogger(__name__)
 # Constants
 SEPARATOR_WIDTH = 60
 PARAM_GET_PATTERN = r'params\.get\(["\']([^"\']+)["\']'
-NON_STRATEGY_PARAMS = {
-    "primary_timeframe",
-    "primary_symbol",
-    "data_source",
-    "csv_path",
-    "initial_cash",
-    "fee",
-}
 
 
 def get_strategy_expected_params(strategy_name: str) -> Optional[Set[str]]:
     """
     Extract expected parameter names from strategy code.
-    Looks at params.get() calls in create_portfolio function.
+    Looks at params.get() calls in the registered create_portfolio function.
     """
     try:
-        from vectorflow.core.portfolio_builder import _STRATEGIES
-        import importlib
+        from vectorflow.core.portfolio_builder import STRATEGY_REGISTRY
 
-        if strategy_name not in _STRATEGIES:
+        portfolio_func = STRATEGY_REGISTRY.get(strategy_name)
+        if portfolio_func is None:
             logger.debug(f"Strategy '{strategy_name}' not found in registry")
             return None
 
-        module_path = _STRATEGIES[strategy_name]
-        module = importlib.import_module(module_path)
-
-        if not hasattr(module, "create_portfolio"):
-            return None
-
-        portfolio_func = getattr(module, "create_portfolio")
-
-        # Get source code
+        # Get source code of the strategy entry point
         source = inspect.getsource(portfolio_func)
 
         # Find all params.get("param_name") calls
@@ -54,7 +38,7 @@ def get_strategy_expected_params(strategy_name: str) -> Optional[Set[str]]:
 
         return set(matches) if matches else None
 
-    except (ImportError, AttributeError, ValueError, OSError) as e:
+    except (ImportError, AttributeError, ValueError, OSError, TypeError) as e:
         logger.debug(
             f"Could not extract parameters for strategy '{strategy_name}': {e}"
         )
@@ -184,55 +168,6 @@ def validate_and_fix_config(strategy_name: str, config: Dict) -> Dict:
     return config
 
 
-def suggest_parameter_mapping(
-    strategy_name: str, config: Dict
-) -> Optional[Dict[str, str]]:
-    """
-    Suggest parameter name mappings when there's a mismatch.
-
-    Returns:
-        Dict mapping config names to strategy names, or None
-    """
-    expected_params = get_strategy_expected_params(strategy_name)
-    if not expected_params:
-        return None
-
-    config_params = set(config.get("parameters", {}).keys())
-    optimization_params = set(config.get("optimization_grid", {}).keys())
-    all_config_params = config_params | optimization_params
-
-    # Remove common non-strategy params
-    all_config_params = all_config_params - NON_STRATEGY_PARAMS
-
-    # If there's a mismatch, try to suggest mappings
-    if all_config_params != expected_params:
-        suggestions = {}
-
-        # Simple heuristics for common mappings
-        mapping_hints = {
-            "rsi_period": ["period", "length", "window"],
-            "period": ["rsi_period", "length", "window"],
-            "length": ["period", "rsi_period", "window"],
-            "oversold_level": ["oversold", "lower_band", "low_band"],
-            "overbought_level": ["overbought", "upper_band", "top_band"],
-            "oversold": ["oversold_level", "lower_band", "low_band"],
-            "overbought": ["overbought_level", "upper_band", "top_band"],
-        }
-
-        for config_param in all_config_params:
-            if config_param not in expected_params:
-                # Try to find a match
-                if config_param in mapping_hints:
-                    for hint in mapping_hints[config_param]:
-                        if hint in expected_params:
-                            suggestions[config_param] = hint
-                            break
-
-        return suggestions if suggestions else None
-
-    return None
-
-
 # Quick validation function for use in main pipeline
 def quick_validate(strategy_name: str, config: Dict, auto_fix: bool = False) -> bool:
     """
@@ -247,15 +182,4 @@ def quick_validate(strategy_name: str, config: Dict, auto_fix: bool = False) -> 
     validation = validate_strategy_config(strategy_name, config)
 
     # Print results
-    passed = print_validation_results(strategy_name, validation)
-
-    # Print suggestions if available
-    if not passed:
-        suggestions = suggest_parameter_mapping(strategy_name, config)
-        if suggestions:
-            print("💡 Suggested parameter name mappings:")
-            for config_param, suggested_param in suggestions.items():
-                print(f"   '{config_param}' → '{suggested_param}'")
-            print()
-
-    return passed
+    return print_validation_results(strategy_name, validation)

@@ -5,9 +5,10 @@ from .plotters import (
     render_figures,
     plot_comprehensive_analysis,
     plot_path_mc_results,
+    plot_heatmap,
 )
 
-from .indicators import add_indicator
+from .indicators import add_indicator, add_trade_signals
 
 __all__ = [
     # Plotters
@@ -15,7 +16,8 @@ __all__ = [
     "render_figures",
     "plot_comprehensive_analysis",
     "plot_path_mc_results",
+    "plot_heatmap",
     # Indicators
     "add_indicator",
-    "remove_date_gaps",
+    "add_trade_signals",
 ]

@@ -1,16 +1,21 @@
 #!/usr/bin/env python3
 """
 Strategy configuration management.
-Handles loading and validating YAML and JSON configuration files.
+Handles loading and validating YAML and JSON configuration files anchored to PROJECT_ROOT.
 """
 
-import os
 import json
-from typing import Dict, Any
+from pathlib import Path
+from typing import Any, Dict
 import yaml
 
+from vectorflow.core.paths import CONFIG_DIRECTORY, get_config_path
 
-def load_strategy_config(strategy_name: str, config_type: str = "auto") -> Dict:
+DEFAULT_CONFIG_TYPE = "auto"
+SUPPORTED_FORMATS = ("yaml", "json")
+
+
+def load_strategy_config(strategy_name: str, config_type: str = DEFAULT_CONFIG_TYPE) -> Dict[str, Any]:
     """Load strategy configuration from YAML or JSON file.
 
     Args:
@@ -24,107 +29,52 @@ def load_strategy_config(strategy_name: str, config_type: str = "auto") -> Dict:
         FileNotFoundError: If config file doesn't exist
         ValueError: If config type is unsupported
     """
-    if config_type == "auto":
-        config_type = _detect_config_type(strategy_name)
+    config_path = get_config_path(strategy_name)
 
-    config_loaders = {"yaml": _load_yaml_config, "json": _load_json_config}
+    if config_type != "auto" and config_type not in SUPPORTED_FORMATS:
+        raise ValueError(f"Unsupported config type: {config_type}. Use 'yaml' or 'json'.")
 
-    if config_type not in config_loaders:
-        raise ValueError(
-            f"Unsupported config type: {config_type}. Use 'yaml' or 'json'."
-        )
-
-    return config_loaders[config_type](strategy_name)
-
-
-def _detect_config_type(strategy_name: str) -> str:
-    """Auto-detect configuration file type based on file extension.
-
-    Args:
-        strategy_name: Strategy name to search for
-
-    Returns:
-        'yaml' or 'json'
-
-    Raises:
-        FileNotFoundError: If no config file found
-    """
-    for ext, config_type in [(".yaml", "yaml"), (".yml", "yaml"), (".json", "json")]:
-        if os.path.exists(f"config/{strategy_name}{ext}"):
-            return config_type
-    raise FileNotFoundError(
-        f"No configuration file found for '{strategy_name}' in config/ directory"
-    )
+    suffix = config_path.suffix.lower()
+    if suffix in [".yaml", ".yml"]:
+        with open(config_path, "r", encoding="utf-8") as file:
+            config = yaml.safe_load(file)
+            return config if isinstance(config, dict) else {}
+    elif suffix == ".json":
+        with open(config_path, "r", encoding="utf-8") as file:
+            config = json.load(file)
+            return config if isinstance(config, dict) else {}
+    else:
+        raise ValueError(f"Unrecognized configuration file extension: {suffix}")
 
 
-def _load_yaml_config(strategy_name: str) -> Dict:
-    """Load YAML configuration file.
-
-    Args:
-        strategy_name: Strategy name
-
-    Returns:
-        Parsed YAML configuration
-
-    Raises:
-        FileNotFoundError: If YAML file doesn't exist
-    """
-    # Try both .yaml and .yml extensions
-    for ext in [".yaml", ".yml"]:
-        config_path = f"config/{strategy_name}{ext}"
-        if os.path.exists(config_path):
-            with open(config_path, "r", encoding="utf-8") as file:
-                return yaml.safe_load(file)
-
-    raise FileNotFoundError(
-        f"YAML configuration file not found: config/{strategy_name}.yaml"
-    )
-
-
-def _load_json_config(strategy_name: str) -> Dict:
-    """Load JSON configuration file.
-
-    Args:
-        strategy_name: Strategy name
-
-    Returns:
-        Parsed JSON configuration
-
-    Raises:
-        FileNotFoundError: If JSON file doesn't exist
-    """
-    config_path = f"config/{strategy_name}.json"
-    if not os.path.exists(config_path):
-        raise FileNotFoundError(f"JSON configuration file not found: {config_path}")
-
-    with open(config_path, "r", encoding="utf-8") as file:
-        return json.load(file)
-
-
-def save_config(strategy_name: str, config: Dict, format: str = "yaml") -> None:
-    """Save configuration to file.
+def save_config(strategy_name: str, config: Dict[str, Any], format_type: str = "yaml") -> Path:
+    """Save configuration to file in CONFIG_DIRECTORY.
 
     Args:
         strategy_name: Strategy name (determines filename)
         config: Configuration dictionary to save
-        format: 'yaml' or 'json'
+        format_type: 'yaml' or 'json'
+
+    Returns:
+        Path to saved file
 
     Raises:
         ValueError: If format is not supported
     """
-    if format not in ["yaml", "json"]:
-        raise ValueError("Format must be 'yaml' or 'json'")
+    if format_type not in SUPPORTED_FORMATS:
+        raise ValueError(f"Format must be one of {SUPPORTED_FORMATS}")
 
-    ext = ".yaml" if format == "yaml" else ".json"
-    config_path = f"config/{strategy_name}{ext}"
+    CONFIG_DIRECTORY.mkdir(parents=True, exist_ok=True)
+    extension = ".yaml" if format_type == "yaml" else ".json"
+    target_path = CONFIG_DIRECTORY / f"{strategy_name}{extension}"
 
-    with open(config_path, "w", encoding="utf-8") as f:
-        if format == "yaml":
-            yaml.dump(config, f, default_flow_style=False, sort_keys=False)
+    with open(target_path, "w", encoding="utf-8") as file:
+        if format_type == "yaml":
+            yaml.dump(config, file, default_flow_style=False, sort_keys=False)
         else:
-            json.dump(config, f, indent=2)
+            json.dump(config, file, indent=2)
 
-    print(f"✅ Saved configuration to {config_path}")
+    return target_path
 
 
 def update_config_parameter(strategy_name: str, parameter: str, value: Any) -> None:
@@ -132,23 +82,20 @@ def update_config_parameter(strategy_name: str, parameter: str, value: Any) -> N
 
     Args:
         strategy_name: Strategy name
-        parameter: Parameter name (supports nested keys with dots, e.g., 'parameters.fees')
+        parameter: Parameter name (supports nested keys with dots, e.g., 'parameters.fee')
         value: New value for the parameter
     """
     config = load_strategy_config(strategy_name)
 
-    # Handle nested parameters (e.g., "parameters.fees")
     keys = parameter.split(".")
-    current = config
+    cursor = config
     for key in keys[:-1]:
-        if key not in current:
-            current[key] = {}
-        current = current[key]
+        if key not in cursor or not isinstance(cursor[key], dict):
+            cursor[key] = {}
+        cursor = cursor[key]
 
-    current[keys[-1]] = value
+    cursor[keys[-1]] = value
 
-    # Save back to original format
-    config_type = _detect_config_type(strategy_name)
-    save_config(strategy_name, config, format=config_type)
-
-    print(f"✅ Updated {parameter} = {value} in {strategy_name} config")
+    config_path = get_config_path(strategy_name)
+    format_type = "json" if config_path.suffix == ".json" else "yaml"
+    save_config(strategy_name, config, format_type=format_type)

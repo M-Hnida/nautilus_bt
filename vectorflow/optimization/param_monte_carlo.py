@@ -57,6 +57,7 @@ def run_monte_carlo_analysis(
     strategy_name: Optional[str] = None,
     params: Optional[Dict] = None,
     actual_return: Optional[float] = None,
+    seed: Optional[int] = None,
 ) -> Dict[str, Any]:
     """
     Run Monte Carlo parameter sensitivity analysis.
@@ -78,6 +79,9 @@ def run_monte_carlo_analysis(
     - If it only works with specific parameters, it's overfit
     """
     start_time = time.time()
+
+    if seed is not None:
+        np.random.seed(seed)
 
     # Handle both single and multi-timeframe data
     num_bars = len(data[list(data.keys())[0]]) if isinstance(data, dict) else len(data)
@@ -280,15 +284,19 @@ def run_monte_carlo_analysis(
         "duration_sec": time.time() - start_time,
     }
 
-    # Significance test
+    # Robustness score: how well the actual (optimized) params rank vs random params.
+    # A high percentile_rank (e.g. >80) means the optimized params outperform most
+    # random draws → the parameter choice adds value.
+    # NOTE: this is NOT a market significance test. It only answers:
+    # "Does the optimized parameter set outperform random parameters of the same strategy?"
     if actual_return is not None and np.isfinite(actual_return):
         percentile_rank = float(stats.percentileofscore(finite_returns, actual_return))
-        p_value = float(min(percentile_rank, 100.0 - percentile_rank) / 100.0)
+        # robustness_score: 0 = optimized params are worst, 100 = optimized params are best
+        robustness_score = percentile_rank
         statistics.update(
             {
                 "percentile_rank": percentile_rank,
-                "p_value": p_value,
-                "is_significant": p_value < 0.05,
+                "robustness_score": robustness_score,
             }
         )
 
