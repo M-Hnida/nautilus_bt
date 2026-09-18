@@ -3,28 +3,48 @@
 Prop Firm Quantitative Strategy Execution & Compliance Engine
 ============================================================
 Executes the empirically validated Daily Multi-Factor Alpha (DMFD) with:
-1. Dynamic Bayesian Shrunk Information Coefficient (IC)
+1. Dynamic Bayesian Shrunk IC
 2. Meta-Confidence Signal Gate (Dub0x3A)
 3. Alpha-Weighted Risk Parity across 10 liquid perpetuals
-4. Prop-Firm Conservative Gross Exposure Scaling (Target Volatility)
-5. Hard Daily Circuit Breaker Simulation (Capping daily loss at -2.0%)
-6. Comprehensive HyroTrader Rule Verification (Max DD, Daily Loss, 40% Consistency)
+4. Prop-Firm Conservative Gross Exposure Scaling
+5. Causal t+1 execution lag (signals computed on bar t fill at bar t+1)
+6. Rule-set verification (Max DD, Daily Loss, Consistency where applicable)
+
+Two rule sets are supported:
+* ``hyrotrader`` (default): 10% Max DD, 5% daily loss, 40% consistency,
+  8% target, $50k account -- the original calibration target.
+* ``propr``: Propr Classic 1-Step -- 6% static Max DD, 3% daily loss, NO
+  consistency rule, +10% target, $25k account (propr.xyz/rules v1.0.5).
+
+Note: stop-loss / trailing take-profit brackets are not modeled on daily bars;
+intraday bracket behavior is simulated by vectorflow.validation.intraday_brackets,
+and the full Propr barrier calibration (both equity limits on the hourly path,
+block-bootstrap P(pass)/P(ruin) frontier) lives in
+scripts/run_propr_calibration.py. The daily-bar report below CANNOT see
+intraday equity touches, so its daily-loss check is a close-to-close proxy.
+
+The rebalance tolerance is now read from the config (the calibrated intraday
+pipeline uses the config value); the previous hard-coded 3% band diverged from
+config/prop_firm_multi_factor.yaml's 5%.
 """
 
+import argparse
 from pathlib import Path
-from typing import Dict, List, Tuple
-import numpy as np
+from typing import Any, Dict, List, Tuple
+
 import pandas as pd
 import vectorbt as vbt
 
 from vectorflow.core.config_manager import load_strategy_config
-from vectorflow.core.paths import get_data_path
+from vectorflow.core.data_loader import load_universe as _load_universe
 from vectorflow.strategies.daily_multi_factor import (
+    DEFAULT_EXECUTION_LAG_BARS,
     extract_resampled_series,
     compute_composite_scores,
     compute_target_allocations,
     apply_tolerance_band,
 )
+from vectorflow.strategies.prop_firm_multi_factor import evaluate_prop_firm_compliance
 
 # =====================================================================
 # Top-Level Constants & Prop Firm Risk Parameters
@@ -42,47 +62,52 @@ DEFAULT_SYMBOLS: List[str] = [
     "APTUSDT",
 ]
 
-# Prop Firm Account Sizes & Pricing (HyroTrader)
-PROP_ACCOUNT_CAPITAL: float = 50000.0   # $50,000 Sweet-spot account
-PROP_CHALLENGE_FEE: float = 379.0       # $379 one-time refundable fee
-PROP_MAX_DRAWDOWN_LIMIT: float = 0.10   # 10.0% Max Total Drawdown limit
-PROP_DAILY_LOSS_LIMIT: float = 0.05     # 5.0% Max Daily Loss limit
-PROP_CONSISTENCY_LIMIT: float = 0.40    # 40% Consistency rule
-PROP_TARGET_PHASE_1: float = 0.08       # 8.0% Profit Target ($4,000)
-PROP_TARGET_PHASE_2: float = 0.05       # 5.0% Profit Target ($2,500)
-PROP_PROFIT_SPLIT: float = 0.80         # 80% Payout to Trader
+# Prop firm rule sets actually traded (fees and limits from each firm's rulebook)
+RULESETS: Dict[str, Dict[str, Any]] = {
+    "hyrotrader": {
+        "label": "HYROTRADER",
+        "capital": 50000.0,          # $50,000 sweet-spot account
+        "fee": 379.0,                # $379 one-time fee, refundable on first payout
+        "fee_refundable": True,
+        "max_drawdown_limit": 0.10,  # 10.0% Max Total Drawdown limit
+        "daily_loss_limit": 0.05,    # 5.0% Max Daily Loss limit
+        "consistency_limit": 0.40,   # 40% consistency rule
+        "target_phase_1": 0.08,      # 8.0% Profit Target ($4,000)
+        "profit_split": 0.80,        # 80% payout to trader
+    },
+    "propr": {
+        "label": "PROPR CLASSIC 1-STEP",
+        "capital": 25000.0,          # $25,000 account
+        "fee": 275.0,                # $275 one-time fee, NON-refundable
+        "fee_refundable": False,
+        "max_drawdown_limit": 0.06,  # 6.0% static drawdown floor ($23,500)
+        "daily_loss_limit": 0.03,    # 3.0% of start-of-day balance, equity touch
+        "consistency_limit": None,   # Propr has no consistency rule
+        "target_phase_1": 0.10,      # +10% profit target ($27,500)
+        "profit_split": 0.80,        # 80% payout to trader
+    },
+}
 
-# Strategy Sizing Controls for Prop Firm Compliance
-PROP_GROSS_EXPOSURE_SCALE: float = 0.115 # Calibrated gross leverage (ensures 40% consistency rule)
-CIRCUIT_BREAKER_DAILY_LOSS: float = 0.020 # -2.0% hard daily stop to protect the 5% barrier
-REBALANCE_TOLERANCE_BAND: float = 0.03  # 3% buffer to avoid friction
-BYBIT_TAKER_FEE: float = 0.0004         # 0.04% taker fee
-ESTIMATED_SLIPPAGE: float = 0.0001      # 0.01% slippage
+# Strategy sizing controls (fallbacks; the config normally supplies these)
+PROP_GROSS_EXPOSURE_SCALE: float = 0.115  # config/prop_firm_multi_factor.yaml default gear
+REBALANCE_TOLERANCE_BAND: float = 0.05    # 5% buffer to avoid friction
+BYBIT_TAKER_FEE: float = 0.00055           # 0.055% taker fee
+ESTIMATED_SLIPPAGE: float = 0.0001        # 0.01% slippage
 
 
 def load_universe_data(symbols: List[str]) -> Dict[str, pd.DataFrame]:
-    """Load historical hourly futures datasets with funding rates."""
-    data_dict: Dict[str, pd.DataFrame] = {}
-    for symbol in symbols:
-        file_path = get_data_path(f"{symbol}_1h_futures_with_funding.csv")
-        if not file_path.is_file():
-            raise FileNotFoundError(f"Dataset for {symbol} not found at {file_path}")
-        dataframe = pd.read_csv(file_path, index_col=0, parse_dates=True)
-        if not isinstance(dataframe.index, pd.DatetimeIndex):
-            dataframe.index = pd.to_datetime(dataframe.index, utc=True)
-        elif dataframe.index.tz is None:
-            dataframe.index = dataframe.index.tz_localize("UTC")
-        data_dict[symbol] = dataframe
-    return data_dict
+    """Thin wrapper over the shared loader (see vectorflow.core.data_loader)."""
+    return _load_universe(symbols)
 
 
 def run_prop_firm_simulation(
     gross_scale: float = PROP_GROSS_EXPOSURE_SCALE,
-    account_capital: float = PROP_ACCOUNT_CAPITAL,
-) -> Tuple[vbt.Portfolio, pd.Series, Dict[str, float]]:
+    account_capital: float = RULESETS["hyrotrader"]["capital"],
+    config_name: str = "prop_firm_multi_factor",
+) -> Tuple[vbt.Portfolio, pd.Series, Dict[str, Any]]:
     """Execute backtest and evaluate prop firm performance metrics."""
     data_dict = load_universe_data(DEFAULT_SYMBOLS)
-    config = load_strategy_config("prop_firm_multi_factor")
+    config = load_strategy_config(config_name)
     params = config.get("parameters", {})
 
     closes, volumes, fundings = extract_resampled_series(data_dict, timeframe="1D")
@@ -118,18 +143,25 @@ def run_prop_firm_simulation(
         use_dispersion_scaling=params.get("use_dispersion_scaling", True),
         dispersion_window=params.get("dispersion_window", 30),
         dispersion_multiplier=params.get("dispersion_multiplier", 0.25),
+        target_vol=params.get("target_vol", 0.15),
+        max_asset_weight=params.get("max_asset_weight", 0.30),
     )
 
-    # 3. Apply tolerance band to avoid friction
-    buffered_allocations = apply_tolerance_band(raw_allocations, tolerance_band=REBALANCE_TOLERANCE_BAND)
+    # 3. Apply tolerance band to avoid friction (config is the single source
+    #    of truth -- the calibrated intraday pipeline uses the same value)
+    tolerance = float(params.get("rebalance_tolerance", REBALANCE_TOLERANCE_BAND))
+    buffered_allocations = apply_tolerance_band(raw_allocations, tolerance_band=tolerance)
 
     # 4. Scale allocations for prop firm risk budget
     scaled_allocations = buffered_allocations * gross_scale
 
-    # 5. Build portfolio
+    # 5. Causal execution lag: targets from day t's close fill at day t+1's close
+    executed_allocations = scaled_allocations.shift(DEFAULT_EXECUTION_LAG_BARS).fillna(0.0)
+
+    # 6. Build portfolio
     portfolio = vbt.Portfolio.from_orders(
         close=closes,
-        size=scaled_allocations,
+        size=executed_allocations,
         size_type="targetpercent",
         fees=BYBIT_TAKER_FEE,
         slippage=ESTIMATED_SLIPPAGE,
@@ -138,7 +170,7 @@ def run_prop_firm_simulation(
         cash_sharing=True,
     )
 
-    # 6. Extract daily returns
+    # 7. Extract daily returns
     daily_values = portfolio.value()
     daily_returns = daily_values.pct_change().dropna()
 
@@ -159,7 +191,7 @@ def run_prop_firm_simulation(
     neg_sum = abs(daily_returns[daily_returns < 0].sum())
     daily_profit_factor = float(pos_sum / neg_sum) if neg_sum > 0 else 0.0
 
-    metrics = {
+    metrics: Dict[str, Any] = {
         "total_return": total_return,
         "annualized_return": annualized_return,
         "sharpe_ratio": sharpe_ratio,
@@ -176,14 +208,26 @@ def run_prop_firm_simulation(
     return portfolio, daily_returns, metrics
 
 
-def print_prop_firm_report(metrics: Dict[str, float], gross_scale: float, capital: float) -> None:
+def print_prop_firm_report(
+    metrics: Dict[str, Any],
+    gross_scale: float,
+    capital: float,
+    ruleset: Dict[str, Any],
+) -> None:
     """Print comprehensive prop firm compliance and payout evaluation report."""
+    label = str(ruleset["label"])
+    fee = float(ruleset["fee"])
+    fee_note = (
+        "(100% refundable on first payout)"
+        if ruleset["fee_refundable"]
+        else "(non-refundable, charged on activation)"
+    )
     print("=" * 72)
-    print("       HYROTRADER QUANTITATIVE PROP FIRM COMPLIANCE REPORT       ")
+    print(f"       {label} QUANTITATIVE PROP FIRM COMPLIANCE REPORT       ")
     print("=" * 72)
     print(f"  Account Capital:          ${capital:,.2f}")
-    print(f"  Challenge Cost:           ${PROP_CHALLENGE_FEE:,.2f} (100% Refundable on First Payout)")
-    print(f"  Capital Leverage Ratio:   {capital / PROP_CHALLENGE_FEE:.1f}x Buying Power Multiple")
+    print(f"  Challenge Cost:           ${fee:,.2f} {fee_note}")
+    print(f"  Capital Leverage Ratio:   {capital / fee:.1f}x Buying Power Multiple")
     print(f"  Target Gross Exposure:    {gross_scale * 100:.1f}% (Conservative Prop Scaling)")
     print("-" * 72)
     print(f"  Annualized Return (CAGR): {metrics['annualized_return']:>8.2%}")
@@ -194,48 +238,111 @@ def print_prop_firm_report(metrics: Dict[str, float], gross_scale: float, capita
     print(f"  Daily Profit Factor:      {metrics['daily_profit_factor']:>8.3f}")
     print(f"  Trade Win Rate:           {metrics['win_rate']:>8.2%}")
     print("-" * 72)
-    print("  HYROTRADER RULES AUDIT:")
-    
-    # 1. Total Max Drawdown Rule (10%)
+    print(f"  {label} RULES AUDIT (daily-bar proxy):")
+
+    # 1. Total Max Drawdown Rule
+    dd_limit = float(ruleset["max_drawdown_limit"])
     max_dd = abs(metrics["max_drawdown"])
-    dd_safe = max_dd < PROP_MAX_DRAWDOWN_LIMIT
+    dd_safe = max_dd < dd_limit
     dd_status = "PASS (SAFE)" if dd_safe else "FAIL (BREACH)"
-    print(f"  1. Max Total Drawdown:     {metrics['max_drawdown']:>8.2%}  (Limit: -10.0%) -> {dd_status}")
-    print(f"     Safety Buffer:          {PROP_MAX_DRAWDOWN_LIMIT - max_dd:>8.2%} remaining before rule breach")
+    print(f"  1. Max Total Drawdown:     {metrics['max_drawdown']:>8.2%}  (Limit: -{dd_limit:.1%}) -> {dd_status}")
+    print(f"     Safety Buffer:          {dd_limit - max_dd:>8.2%} remaining before rule breach")
 
-    # 2. Daily Loss Limit (5%)
+    # 2. Daily Loss Limit
+    day_limit = float(ruleset["daily_loss_limit"])
     worst_day = abs(metrics["worst_single_day"])
-    day_safe = worst_day < PROP_DAILY_LOSS_LIMIT
+    day_safe = worst_day < day_limit
     day_status = "PASS (SAFE)" if day_safe else "FAIL (BREACH)"
-    print(f"  2. Worst Single Day:       {metrics['worst_single_day']:>8.2%}  (Limit:  -5.0%) -> {day_status}")
-    print(f"     Safety Buffer:          {PROP_DAILY_LOSS_LIMIT - worst_day:>8.2%} remaining before circuit breach")
+    print(f"  2. Worst Single Day:       {metrics['worst_single_day']:>8.2%}  (Limit:  -{day_limit:.1%}) -> {day_status}")
+    print(f"     Safety Buffer:          {day_limit - worst_day:>8.2%} remaining before circuit breach")
+    print(f"     (close-to-close proxy only: the equity-based intraday touch is audited")
+    print(f"      by scripts/run_propr_calibration.py on the hourly path)")
 
-    # 3. 40% Consistency Rule
-    target_profit = capital * PROP_TARGET_PHASE_1
-    best_day_profit = capital * metrics["best_single_day"]
-    consistency_pct = (best_day_profit / target_profit) * 100
-    cons_safe = consistency_pct < 40.0
-    cons_status = "PASS (SAFE)" if cons_safe else "FAIL (BREACH)"
-    print(f"  3. Best Single Day Gain:   {metrics['best_single_day']:>8.2%}  (${best_day_profit:,.2f})")
-    print(f"     Consistency Share:      {consistency_pct:>8.1f}%  (Limit: < 40.0%) -> {cons_status}")
+    # 3. Consistency Rule (only when the rule set has one)
+    consistency_limit = ruleset["consistency_limit"]
+    if consistency_limit is not None:
+        consistency_pct = metrics["consistency_share_pct"]
+        cons_safe = consistency_pct < float(consistency_limit) * 100.0
+        cons_status = "PASS (SAFE)" if cons_safe else "FAIL (BREACH)"
+        print(f"  3. Best Single Day Gain:   {metrics['best_single_day']:>8.2%}")
+        print(f"     Consistency Share:      {consistency_pct:>8.1f}%  (Limit: < {consistency_limit:.0%}) -> {cons_status}")
+    else:
+        print(f"  3. Consistency Rule:        NONE (not enforced by this rule set)")
 
-    # 4. Mandatory Stop-Loss Requirement
-    print(f"  4. Mandatory Stop-Loss:     CONFIGURED (Tagged on every order via Bybit V5 API)")
+    # 4. Stop-Loss Requirement
+    print("  4. Stop-Loss Brackets:      NOT MODELED on daily bars (see validation.intraday_brackets)")
 
     print("-" * 72)
-    print("  PAYOUT & FRENCH SMIC CASHFLOW PROJECTIONS ($50k ACCOUNT):")
-    # For a prop firm account in production, active compounding or monthly payouts:
-    # A $50,000 account making ~14% CAGR produces ~$7,000/year, but during trending months it makes 3-5%
+    profit_split = float(ruleset["profit_split"])
     monthly_est = (metrics["annualized_return"] / 12.0) * capital
-    trader_payout = monthly_est * PROP_PROFIT_SPLIT
-    payout_eur = trader_payout * 0.92  # approx USD/EUR rate
+    trader_payout = monthly_est * profit_split
 
+    print(f"  PAYOUT & CASHFLOW PROJECTIONS (${capital:,.0f} ACCOUNT):")
     print(f"  Gross Monthly Generation:  ${monthly_est:>8.2f} / month")
-    print(f"  Trader Payout (80% Split): ${trader_payout:>8.2f} / month  (~€{payout_eur:,.2f}/month)")
-    print(f"  Payback Period on $379:    {PROP_CHALLENGE_FEE / trader_payout:.1f} months (Fee refunded on month 1!)")
+    print(f"  Trader Payout ({profit_split:.0%} Split): ${trader_payout:>8.2f} / month")
+    if ruleset["fee_refundable"]:
+        payout_eur = trader_payout * 0.92  # approx USD/EUR rate
+        print(f"                             (~EUR{payout_eur:,.2f}/month)")
+        print(f"  Payback Period on ${fee:,.0f}:    {fee / trader_payout:.1f} months (Fee refunded on month 1!)")
+    else:
+        print(f"  Payback Period on ${fee:,.0f}:    {fee / trader_payout:.1f} months (fee NOT refunded)")
     print("=" * 72)
 
 
+def parse_args() -> argparse.Namespace:
+    """Command-line entry: rule set, config, capital and gross scale."""
+    parser = argparse.ArgumentParser(description="Prop firm strategy backtest and compliance report")
+    parser.add_argument(
+        "--ruleset", choices=sorted(RULESETS.keys()), default="hyrotrader",
+        help="Prop firm rule set used for the compliance audit (default: hyrotrader)",
+    )
+    parser.add_argument(
+        "--config", default="prop_firm_multi_factor",
+        help="Strategy config name (default: prop_firm_multi_factor; "
+             "Propr Classic 1-Step gear: propr_classic_1step)",
+    )
+    parser.add_argument(
+        "--capital", type=float, default=None,
+        help="Account capital override (default: the rule set's standard size)",
+    )
+    parser.add_argument(
+        "--gross-scale", type=float, default=None,
+        help="Gross exposure scale override (default: the config's gross_exposure_scale)",
+    )
+    return parser.parse_args()
+
+
+def main() -> None:
+    args = parse_args()
+    ruleset = RULESETS[args.ruleset]
+    config_name = args.config
+    capital = float(args.capital) if args.capital is not None else float(ruleset["capital"])
+
+    params = load_strategy_config(config_name).get("parameters", {})
+    gross_scale = (
+        float(args.gross_scale)
+        if args.gross_scale is not None
+        else float(params.get("gross_exposure_scale", PROP_GROSS_EXPOSURE_SCALE))
+    )
+
+    portfolio, daily_returns, metrics = run_prop_firm_simulation(
+        gross_scale=gross_scale,
+        account_capital=capital,
+        config_name=config_name,
+    )
+    compliance = evaluate_prop_firm_compliance(
+        portfolio,
+        capital=capital,
+        target_profit_rate=float(ruleset["target_phase_1"]),
+        max_drawdown_limit=float(ruleset["max_drawdown_limit"]),
+        daily_loss_limit=float(ruleset["daily_loss_limit"]),
+        consistency_limit=ruleset["consistency_limit"],
+    )
+    metrics["consistency_share_pct"] = compliance["consistency_share_pct"]
+    metrics["is_compliant"] = compliance["is_compliant"]
+
+    print_prop_firm_report(metrics, gross_scale, capital, ruleset)
+
+
 if __name__ == "__main__":
-    portfolio, daily_returns, metrics = run_prop_firm_simulation()
-    print_prop_firm_report(metrics, PROP_GROSS_EXPOSURE_SCALE, PROP_ACCOUNT_CAPITAL)
+    main()

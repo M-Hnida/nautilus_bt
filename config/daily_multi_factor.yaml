@@ -6,6 +6,13 @@ csv_path:
   - "BTCUSDT_1h_futures_with_funding.csv"
   - "ETHUSDT_1h_futures_with_funding.csv"
   - "SOLUSDT_1h_futures_with_funding.csv"
+  - "DOGEUSDT_1h_futures_with_funding.csv"
+  - "AVAXUSDT_1h_futures_with_funding.csv"
+  - "NEARUSDT_1h_futures_with_funding.csv"
+  - "LINKUSDT_1h_futures_with_funding.csv"
+  - "BNBUSDT_1h_futures_with_funding.csv"
+  - "ADAUSDT_1h_futures_with_funding.csv"
+  - "APTUSDT_1h_futures_with_funding.csv"
 
 parameters:
   timeframe: "1d"      # Supported: '1d', '4h', '8h'
@@ -36,13 +43,15 @@ parameters:
     - "ADAUSDT"
     - "APTUSDT"
 
-  # Advanced quantitative enhancements (audited via ablation study)
+  # Advanced quantitative enhancements (audited via empirical ablation study)
   use_dynamic_ic: true          # Dynamic factor weighting with Bayesian shrunk IC (OOS Sharpe +0.285)
   ic_lookback_days: 30          # Rolling Spearman IC window
   use_confidence_gate: true     # Meta-labeling confidence gate (Dub0x3A) to discard low-conviction churn
   min_confidence: 0.20          # Minimum standardized composite score threshold
-  use_entropy_filter: false     # Optional RitOnchain Shannon entropy tail-risk filter (MaxDD -7.0%)
-  entropy_threshold: 0.85       # Normalized Shannon entropy gating threshold
+  use_entropy_filter: false     # REJECTED: Overfits in-sample (Sharpe 2.22 -> 0.26 OOS)
+  use_correlation_haircut: true # ACCEPTED: Colin Bennett correlation governor (+0.18 OOS Sharpe, -2.7% MaxDD)
+  gate_spec: "graded"           # ACCEPTED: Graded SMA ensemble gate (21-105d) eliminates binary whipsaw
+  vol_estimator: "improved"     # ACCEPTED: Blended zero-drift EWMA with Kaufman 20% band (cuts churn by 47%)
 
 optimization_grid:
   timeframe:

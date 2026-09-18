@@ -19,17 +19,18 @@ import vectorbt as vbt
 
 from vectorflow.core.binance_client import (
     build_hourly_frame,
-    load_or_fetch_perpetual_data,
     make_synthetic_data,
 )
 from vectorflow.core.config_manager import load_strategy_config
-from vectorflow.core.data_loader import load_ohlc_csv, load_ohlc_with_funding_csv, symbol_from_path
-from vectorflow.core.paths import DATA_DIRECTORY, get_data_path
+from vectorflow.core.data_loader import load_ohlc_csv, symbol_from_path
+from vectorflow.core.paths import CONFIG_DIRECTORY, DATA_DIRECTORY, get_data_path
 from vectorflow.core.portfolio_builder import (
     create_portfolio,
     get_available_strategies,
     get_optimization_grid,
+    get_strategy_info,
 )
+from vectorflow.scaffold import scaffold_new_strategy
 from vectorflow.optimization.grid_search import run_optimization
 from vectorflow.optimization.param_monte_carlo import run_monte_carlo_analysis
 from vectorflow.utils.config_validator import quick_validate
@@ -89,22 +90,6 @@ class StrategyEngine:
             logger.info("Using synthetic BTC perpetual data (demo mode)...")
             px, funding = make_synthetic_data()
             self.primary_data = build_hourly_frame(px, funding)
-            return
-
-        if self.strategy_name == "liquidation_flush":
-            symbol = self.config.get("data", {}).get("symbol", "BTCUSDT")
-            cache_file = DATA_DIRECTORY / f"{symbol}_1h_futures_with_funding.csv"
-            if cache_file.exists():
-                logger.info(f"Loading cached perpetual data from {cache_file}...")
-                self.primary_data = load_ohlc_with_funding_csv(cache_file)
-            else:
-                try:
-                    logger.info(f"Fetching {symbol} futures and funding data from Binance...")
-                    self.primary_data = load_or_fetch_perpetual_data(symbol=symbol, years=3.0)
-                except Exception as net_error:
-                    logger.warning(f"Failed to fetch live data ({net_error}). Falling back to synthetic demo data.")
-                    px, funding = make_synthetic_data()
-                    self.primary_data = build_hourly_frame(px, funding)
             return
 
         # Standard CSV discovery from config
@@ -346,14 +331,23 @@ class CLI:
             print("No portfolio results to display.")
             return
 
-        strategy_return = portfolio.total_return() * 100.0
+        def to_scalar(val: Any) -> float:
+            if hasattr(val, "values"):
+                arr = val.values
+                return float(arr[0]) if len(arr) == 1 else float(np.nanmean(arr))
+            return float(val)
+
+        strategy_return = to_scalar(portfolio.total_return()) * 100.0
+        sharpe_ratio = to_scalar(portfolio.sharpe_ratio())
+        max_drawdown = to_scalar(portfolio.max_drawdown()) * 100.0
+
         print(f"Total Return: {strategy_return:.2f}%")
-        print(f"Sharpe Ratio: {portfolio.sharpe_ratio():.3f}")
-        print(f"Max Drawdown: {abs(portfolio.max_drawdown() * 100.0):.2f}%")
+        print(f"Sharpe Ratio: {sharpe_ratio:.3f}")
+        print(f"Max Drawdown: {abs(max_drawdown):.2f}%")
 
         trades_count = len(portfolio.trades.records)
         if trades_count > 0:
-            win_rate = portfolio.trades.win_rate() * 100.0
+            win_rate = to_scalar(portfolio.trades.win_rate()) * 100.0
             print(f"Win Rate:     {win_rate:.1f}%")
             print(f"Total Trades: {trades_count}")
         else:
@@ -367,7 +361,7 @@ class CLI:
                 fees=0.0,
                 freq=portfolio.wrapper.freq,
             )
-            holding_return = holding_portfolio.total_return() * 100.0
+            holding_return = to_scalar(holding_portfolio.total_return()) * 100.0
             excess_return = strategy_return - holding_return
             benchmark_label = "[OUTPERFORM]" if strategy_return > holding_return else "[UNDERPERFORM]"
             print("-" * 60)
@@ -389,8 +383,75 @@ class CLI:
 
         print("=" * 60)
 
+    @staticmethod
+    def list_strategies():
+        print("\n" + "=" * 75)
+        print("VECTORFLOW REGISTERED STRATEGIES")
+        print("=" * 75)
+        info = get_strategy_info()
+        if not info:
+            print("No strategies registered.")
+            return
+
+        print(f"{'Strategy Name':<28} | {'Parameters':<12} | {'Opt Grid':<12} | {'Config File':<12}")
+        print("-" * 75)
+        for name, details in info.items():
+            cfg_exists = (CONFIG_DIRECTORY / f"{name}.yaml").exists()
+            cfg_status = "[YES]" if cfg_exists else "[MODULE ONLY]"
+            n_params = len(details.get("default_parameters", {}))
+            opt_status = f"{details.get('number_of_parameters', 0)} keys" if details.get("has_optimization_grid") else "[NONE]"
+            print(f"{name:<28} | {n_params:<12} | {opt_status:<12} | {cfg_status:<12}")
+        print("=" * 75)
+        print("\nCreate a new strategy with: python -m vectorflow.cli new-strategy <name>\n")
+
 
 def main():
+    # Dispatch custom subcommands
+    if len(sys.argv) > 1 and sys.argv[1] in ("new", "new-strategy"):
+        if len(sys.argv) < 3:
+            print("[ERR] Missing strategy name.")
+            print("Usage: python -m vectorflow.cli new-strategy <strategy_name> [--force]")
+            sys.exit(1)
+        strategy_name = sys.argv[2]
+        force = "--force" in sys.argv
+        try:
+            res = scaffold_new_strategy(strategy_name, force=force)
+            print("\n" + "=" * 70)
+            print(f"[SUCCESS] Created and Registered Strategy: '{strategy_name}'")
+            print("=" * 70)
+            print(f"  [STRATEGY]  {res['strategy_file']}")
+            print(f"  [CONFIG]    {res['config_file']}")
+            print(f"  [REGISTRY]  {res['init_file']}")
+            print("-" * 70)
+            print("Next steps:")
+            print(f"  1. Run backtest:  python -m vectorflow.cli {strategy_name} --demo")
+            print(f"  2. Run validation: python -m vectorflow.validation {strategy_name} --demo")
+            print("=" * 70 + "\n")
+            return
+        except Exception as err:
+            print(f"\n[ERR] Strategy scaffolding failed: {err}\n")
+            sys.exit(1)
+
+    if len(sys.argv) > 1 and sys.argv[1] == "list":
+        CLI.list_strategies()
+        return
+
+    if len(sys.argv) > 1 and sys.argv[1] == "backtest":
+        from backtest.runner import run_backtest
+        bt_parser = argparse.ArgumentParser(prog="python -m vectorflow.cli backtest", description="Run strategy backtest via BacktestRunner")
+        bt_parser.add_argument("strategy", help="Strategy name from registry")
+        bt_parser.add_argument("--propr", action="store_true", help="Evaluate Propr Classic 1-Step barrier rules")
+        bt_parser.add_argument("--range", dest="time_range", choices=["3m", "6m", "1y", "2y"], default=None)
+        bt_parser.add_argument("--demo", action="store_true", help="Run on synthetic data")
+        bt_args = bt_parser.parse_args(sys.argv[2:])
+        run_backtest(
+            strategy_name=bt_args.strategy,
+            time_range=bt_args.time_range,
+            evaluate_propr=bt_args.propr,
+            use_demo_data=bt_args.demo,
+        )
+        return
+
     parser = argparse.ArgumentParser(description="VectorFlow Strategy Execution Engine")
     parser.add_argument("strategy", nargs="?", help="Strategy name to run")
     parser.add_argument("--mode", choices=["fast", "full", "param_monte_carlo", "path_monte_carlo", "walkforward"], default="fast")
@@ -398,6 +459,7 @@ def main():
     parser.add_argument("--param-monte-carlo", action="store_true", help="Run parameter Monte Carlo")
     parser.add_argument("--path-monte-carlo", action="store_true", help="Run path randomization Monte Carlo")
     parser.add_argument("--walkforward", action="store_true", help="Run walk-forward analysis")
+    parser.add_argument("--propr", action="store_true", help="Evaluate Propr Classic 1-Step barrier rules")
     parser.add_argument("--range", dest="time_range", choices=["3m", "6m", "1y", "2y"], default=None)
     parser.add_argument("--demo", action="store_true", help="Run on synthetic data (offline demo mode)")
     parser.add_argument("--seed", type=int, default=None, help="Random seed for reproducible Monte Carlo runs")
@@ -406,6 +468,16 @@ def main():
 
     if not args.strategy:
         CLI.interactive_mode()
+        return
+
+    if args.propr:
+        from backtest.runner import run_backtest
+        run_backtest(
+            strategy_name=args.strategy,
+            time_range=args.time_range,
+            evaluate_propr=True,
+            use_demo_data=args.demo,
+        )
         return
 
     mode = args.mode

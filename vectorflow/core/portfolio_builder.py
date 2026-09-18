@@ -5,39 +5,21 @@ Statically registers and manages all trading strategies without dynamic imports.
 """
 
 from typing import Any, Callable, Dict, List, Optional
-import pandas as pd
 import vectorbt as vbt
 
 from vectorflow.core.config_manager import load_strategy_config
 
-# Static Strategy Imports
-from vectorflow.strategies import (
-    daily_multi_factor,
-    diversified_hold,
-    liquidation_flush,
-    paa,
-    prop_firm_multi_factor,
-    risk_parity,
-    supertrend_kalman,
-    ts_momentum,
-    vaa,
-    xsm,
-)
+import vectorflow.strategies as strategy_modules
+from vectorflow.strategies import STRATEGIES
 
 StrategyPortfolioFunction = Callable[[Any, Optional[Dict[str, Any]]], vbt.Portfolio]
 
-STRATEGY_REGISTRY: Dict[str, StrategyPortfolioFunction] = {
-    "daily_multi_factor": daily_multi_factor.create_portfolio,
-    "diversified_hold": diversified_hold.create_portfolio,
-    "liquidation_flush": liquidation_flush.create_portfolio,
-    "paa": paa.create_portfolio,
-    "prop_firm_multi_factor": prop_firm_multi_factor.create_portfolio,
-    "risk_parity": risk_parity.create_portfolio,
-    "supertrend_kalman": supertrend_kalman.create_portfolio,
-    "ts_momentum": ts_momentum.create_portfolio,
-    "vaa": vaa.create_portfolio,
-    "xsm": xsm.create_portfolio,
-}
+STRATEGY_REGISTRY: Dict[str, StrategyPortfolioFunction] = dict(STRATEGIES)
+
+
+def register_strategy(name: str, strategy_function: StrategyPortfolioFunction) -> None:
+    """Register a strategy portfolio creation function explicitly in the registry."""
+    STRATEGY_REGISTRY[name] = strategy_function
 
 
 def get_available_strategies() -> List[str]:
@@ -46,21 +28,35 @@ def get_available_strategies() -> List[str]:
 
 
 def get_default_parameters(strategy_name: str) -> Dict[str, Any]:
-    """Get default parameters for a strategy from its configuration file."""
+    """Get default parameters for a strategy from config file or directly from strategy module."""
     try:
         config = load_strategy_config(strategy_name)
-        return config.get("parameters", {})
+        if "parameters" in config and config["parameters"]:
+            return config["parameters"]
     except FileNotFoundError:
-        return {}
+        pass
+
+    mod = getattr(strategy_modules, strategy_name, None)
+    if mod is not None and hasattr(mod, "DEFAULT_PARAMETERS"):
+        return dict(getattr(mod, "DEFAULT_PARAMETERS"))
+
+    return {}
 
 
 def get_optimization_grid(strategy_name: str) -> Dict[str, Any]:
-    """Get the parameter optimization grid for a strategy from its config file."""
+    """Get the parameter optimization grid from config file or strategy module."""
     try:
         config = load_strategy_config(strategy_name)
-        return config.get("optimization_grid", {})
+        if "optimization_grid" in config and config["optimization_grid"]:
+            return config["optimization_grid"]
     except FileNotFoundError:
-        return {}
+        pass
+
+    mod = getattr(strategy_modules, strategy_name, None)
+    if mod is not None and hasattr(mod, "OPTIMIZATION_GRID"):
+        return dict(getattr(mod, "OPTIMIZATION_GRID"))
+
+    return {}
 
 
 def get_strategy_info() -> Dict[str, Dict[str, Any]]:
@@ -110,3 +106,4 @@ def create_portfolio(
         parameters = get_default_parameters(strategy_name)
 
     return portfolio_function(data, parameters)
+

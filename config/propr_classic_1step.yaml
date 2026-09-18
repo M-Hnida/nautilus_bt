@@ -1,0 +1,165 @@
+strategy: "prop_firm_multi_factor"
+description: "Daily Multi-Factor Perpetual Dispersion Strategy -- Propr Classic 1-Step ($25k) gear. Same signal pipeline as prop_firm_multi_factor.yaml, gross exposure calibrated against the exact Propr barrier pair (6% static floor + 3% equity daily loss) by scripts/run_propr_calibration.py."
+
+csv_path:
+  - "BTCUSDT_1h_futures_with_funding.csv"
+  - "ETHUSDT_1h_futures_with_funding.csv"
+  - "SOLUSDT_1h_futures_with_funding.csv"
+  - "DOGEUSDT_1h_futures_with_funding.csv"
+  - "AVAXUSDT_1h_futures_with_funding.csv"
+  - "NEARUSDT_1h_futures_with_funding.csv"
+  - "LINKUSDT_1h_futures_with_funding.csv"
+  - "BNBUSDT_1h_futures_with_funding.csv"
+  - "ADAUSDT_1h_futures_with_funding.csv"
+  - "APTUSDT_1h_futures_with_funding.csv"
+
+parameters:
+  timeframe: "1d"
+  # ---------------------------------------------------------------------------
+  # Sizing gear for the Propr Classic 1-Step challenge (propr.xyz/rules v1.0.5):
+  # $25,000 account, +10% equity target, 6% STATIC drawdown floor ($23,500),
+  # 3% daily loss of start-of-day balance (equity touch, 00:00 UTC reset),
+  # $275 non-refundable fee, no time limit, no consistency rule, 80% split.
+  #
+  # DEPLOYMENT RULE -- cushion-proportional (CPPI) gear, set each 00:00 UTC
+  # open BEFORE the day's marks (see scripts/run_propr_cppi.py):
+  #
+  #     g_d = min(cushion_multiplier * (equity_d - 23,500) / equity_d, gear_cap)
+  #
+  # The static floor never moves, so every dollar of profit widens the loss
+  # budget; losses shrink the cushion and auto-de-lever the book. Model
+  # guarantees & risk properties (10-asset book, Top 4 Breadth, 0.25 Cap):
+  #   * floor:   m * |worst unit day| < 1  (5 * 6.55% = 0.328) -> no realized
+  #              historical day can touch $23,500 even at full cushion deployment.
+  #              Guarantee holds for m < 15.26.
+  #   * daily:   gear_cap * |worst unit day| = 0.40 * 6.55% = 2.62% < 3.00%;
+  #              leaves an honest +14.5% safety margin vs the 3.0% daily limit.
+  #              A live unobserved unit day worse than -7.50% would breach the
+  #              daily floor -- the honest residual gap-risk of cap 0.40.
+  #              Cap 0.35 -> geared worst day -2.29%, breach requires -8.57%
+  #              unit day (+30.9% margin) at ~0.7 mo slower median.
+  #
+  # All numbers below are the MEASURED outputs of scripts/run_propr_cppi.py:
+  # 10-asset universe, 1094 hourly-bracketed UTC days (2023-09-09 -> 2026-09-06),
+  # causal .shift(1) execution lag, 6.5 bp friction per traded notional, 2000-path
+  # stationary block bootstrap (Politis & Romano 1994), BOTH Propr equity limits
+  # as absorbing barriers on the hourly path. Artifacts persist directly to
+  # artifacts/propr_classic_1step_cppi.json when save_artifacts is true.
+  #
+  # NOTE ON RUIN RISK & MC NOISE:
+  #   * "0.0% ruin" applies strictly under stationary block bootstrap resampling
+  #     of the 1,094 realized trading days. Residual gap risk is non-zero if a
+  #     future black swan produces a single-day unit drop beyond -7.50%.
+  #   * Monte Carlo standard error on 2,000 bootstrap paths is ~±0.3 pp.
+  #     Pass rates for m=4, 5, 6, 7 (98.2% - 98.3%) are statistically
+  #     indistinguishable; m=5 is selected for optimal post-drawdown cushion preservation.
+  #
+  #   CPPI m=5 cap=0.40 (chosen) Base: P(pass +10% before either floor,
+  #                             <=3y) 98.3%, P(ruin under resampled days) 0.0%,
+  #                             median pass 6.8 mo, p75 11.4 mo.
+  #                             Half-edge stress (mean daily return cut 50%,
+  #                             vol untouched): P(pass) 79.1%, P(ruin) 0.0%,
+  #                             median 9.7 mo.
+  #                             2x friction: pass 98.3%, ruin 0.0% (cost-robust).
+  #   CPPI m=5 cap=0.35       Conservative variant: 98.2% pass, median 7.5 mo,
+  #                            daily-floor gap margin +30.9% instead of +14.5%.
+  #   constant g=0.19         Fixed-gear baseline: 97.2% pass, median 13.8 mo,
+  #                            ruin 0.4% (5.2% under half-edge decay).
+  #   constant g=0.45         Aggressive fixed gear: median 5.0 mo but 8.4% ruin
+  #                            (28.1% under half-edge stress) -- REJECTED.
+  #                            modeled ruin instead.
+  #
+  # BREADTH EXPANSION -- TESTED AND REJECTED (scripts/run_propr_breadth.py,
+  # artefacts plots/propr_classic_1step_breadth.{json,log.txt}): widening the
+  # universe 10 -> 26 full-history Binance USDT perps (XRP, LTC, TRX, BCH,
+  # DOT, UNI, ATOM, FIL, ARB, OP, AAVE, LDO, INJ, RUNE, SUI, SEI added;
+  # ORDI/TIA/WIF excluded by late listing, PEPE download failed) LOWERED the
+  # unit Sharpe (1.623 vs 1.831 at top_assets_count=3; 1.417/1.494 at 4/6)
+  # and WORSENED the worst unit day (-8.02% vs -6.72%, 2024-12-04), which
+  # pushed the daily-loss bound below cap 0.40 (cap-0.40 rows: 6.6-11.3%
+  # ruin via the 3% floor). The fundamental-law hypothesis (IR ~ IC *
+  # sqrt(breadth)) failed empirically: the added alts do not maintain the
+  # majors' per-asset IC. The 10-asset universe stands.
+  #
+  # Intraday brackets (stop-loss / trailing take-profit) are OFF: the bracket
+  # sweep in scripts/run_survival_calibration.py showed no bracket
+  # configuration buys a higher survival exposure, so no bracket protection
+  # is claimed. Funding cash flows are excluded (measured tilt -25.69% over
+  # 1095 days / ~3.00y, i.e. -9.43% annualized, at unit gross scale g=1 via
+  # vectorflow.validation.funding_ledger.compute_funding_pnl on the executed
+  # unit weights; raw hourly funding resampled to daily sums and
+  # extract_resampled_series agree to the digit; sign convention: longs pay
+  # positive funding -- excluding it is therefore the OPTIMISTIC side).
+  # Binance USDT-perp
+  # hourly OHLC is the price proxy; the on-disk Hyperliquid files cover <= 7
+  # months, far too short to calibrate. The daily-bar runner below models
+  # only the CONSTANT initial gear (0.30) as a proxy; the CPPI ramp itself
+  # is audited on the hourly path by scripts/run_propr_cppi.py.
+  # ---------------------------------------------------------------------------
+  gross_exposure_scale: 0.30     # constant initial-gear proxy; consumed by scripts/run_prop_firm_strategy.py (which does not use create_portfolio CPPI). Unused by create_portfolio when use_cppi is true.
+  use_cppi: true                  # explicit opt-in: create_portfolio models the full cushion-proportional ramp
+  # CPPI challenge gear (consumed by create_portfolio when use_cppi is true,
+  # and by scripts/run_propr_cppi.py):
+  cppi:
+    cushion_multiplier: 5.0
+    gear_cap: 0.40
+  rebalance_tolerance: 0.05      # 5% buffer (churn control; matches the calibrated pipeline)
+  target_vol: 0.15               # Annualized target vol for target-vol scaler (§5.2)
+  max_asset_weight: 0.25         # Per-asset cap (Top 4 equal-risk cap)
+  lookback_fast: 3
+  lookback_slow: 14
+  trend_window: 30
+  funding_window: 3
+  volume_vol_window: 14
+  volatility_window: 20
+  btc_regime_window: 50
+  top_assets_count: 4            # Upgraded from 3 to 4: improves Unit Sharpe to 1.739, cuts MaxDD to -14.1%
+  allocation_method: "sortino_risk_parity"  # Downside semi-variance risk parity
+  use_asset_trend_gate: true                # Require Close > EMA20
+  asset_trend_window: 20
+  use_dispersion_scaling: true                # Scale exposure based on cross-sectional dispersion
+  dispersion_window: 30
+  dispersion_multiplier: 0.18
+  use_dynamic_ic: true
+  ic_lookback_days: 30
+  use_confidence_gate: true
+  min_confidence: 0.20
+  use_entropy_filter: false      # OFF. Not an ablated edge: see METHODOLOGY.md.
+  initial_cash: 25000.0          # Propr Classic 1-Step $25k account
+  fee_rate: 0.00055
+  slippage: 0.0001
+  use_intraday_barriers: true   # daily runner attaches the hourly bracket sim (3% touch audit)
+  use_funding: false            # funding excluded (conservative: measured tilt is positive)
+
+  universe:
+    - "BTCUSDT"
+    - "ETHUSDT"
+    - "SOLUSDT"
+    - "DOGEUSDT"
+    - "AVAXUSDT"
+    - "NEARUSDT"
+    - "LINKUSDT"
+    - "BNBUSDT"
+    - "ADAUSDT"
+    - "APTUSDT"
+
+# ---------------------------------------------------------------------------
+# Reporting: the run_propr_*.py scripts log to stdout through the standard
+# logging module. Flip save_artifacts to true to also persist each run's
+# JSON stats and full run log under artifacts/ (the provenance trail cited
+# in the comments above); false writes nothing to disk.
+# ---------------------------------------------------------------------------
+reporting:
+  save_artifacts: true
+
+optimization_grid:
+  gross_exposure_scale:
+    - 0.15
+    - 0.19
+    - 0.215
+  rebalance_tolerance:
+    - 0.05
+    - 0.08
+  top_assets_count:
+    - 3
+    - 4

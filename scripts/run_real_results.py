@@ -8,7 +8,8 @@ import numpy as np
 import pandas as pd
 import vectorbt as vbt
 
-from vectorflow.core.paths import DATA_DIRECTORY, PLOTS_DIRECTORY
+from vectorflow.core.data_loader import load_symbol as _load_symbol
+from vectorflow.core.paths import PLOTS_DIRECTORY
 
 
 def evaluate_asset(
@@ -21,13 +22,9 @@ def evaluate_asset(
     cooldown_hours: int = 12,
     direction: str = "longonly",
     initial_cash: float = 10000.0,
-    fee: float = 0.0004,
+    fee: float = 0.00055,
 ):
-    filepath = DATA_DIRECTORY / f"{symbol}_1h_futures_with_funding.csv"
-    if not filepath.exists():
-        raise FileNotFoundError(f"Data file not found: {filepath}")
-
-    df = pd.read_csv(filepath, index_col=0, parse_dates=True)
+    df = _load_symbol(symbol)
 
     # 1. Indicator calculations
     roll_ret_flush = df["close"].pct_change(flush_hours)

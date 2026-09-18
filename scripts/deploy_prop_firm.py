@@ -13,7 +13,7 @@ import argparse
 import time
 import pandas as pd
 
-from vectorflow.execution.bybit_executor import BybitPropExecutor, DAEMON_POLL_INTERVAL_SECONDS
+from hyperbot.execution.venues.bybit_executor import BybitPropExecutor, DAEMON_POLL_INTERVAL_SECONDS
 
 
 def main() -> None:

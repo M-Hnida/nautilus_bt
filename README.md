@@ -1,152 +1,196 @@
-# VectorFlow
+# VectorFlow & Hyperbot
 
-Workspace structuré pour backtesting de stratégies de trading sur VectorBT.
+Plateforme quantitative institutionnelle en architecture découplée à deux tiers pour la recherche d'alpha, l'optimisation paramétrique et le déploiement en direct avec contrôle des barrières de risque.
 
-## Architecture
+> [!IMPORTANT]
+> **Garde-fous & Invariants** — Tout agent et contributeur doit respecter strictement [`AGENTS.md`](AGENTS.md) et [`docs/METHODOLOGY.md`](docs/METHODOLOGY.md).  
+> Invariants non négociables :
+> 1. **Zéro fabrication** : Chaque métrique, ratio de Sharpe ou valeur de drawdown rapportée doit provenir directement de l'exécution active du code.
+> 2. **Rapport d'échec direct** : Tout échec de stress test, ablation ou rupture de barrière doit être reporté comme un échec (aucune inversion narrative).
+> 3. **Réalisme d'exécution & Lag causal** : Tout signal exécuté doit inclure un lag réaliste (`.shift(1)` ou fill sur `open[t+1]`). Une protection (stop-loss, circuit breaker, CPPI) ne peut être annoncée que si elle est activement simulée dans le moteur.
+> 4. **Précision statistique** : Ne pas confondre IID bootstrap et Block Bootstrap stationnaire (Politis & Romano 1994).
 
-```
-vectorflow/
-├── core/                    
-│   ├── config_manager.py         
-│   ├── data_loader.py            
-│   └── portfolio_builder.py      
-├── strategies/
-│   ├── vaa.py
-│   ├── paa.py
-│   ├── risk_parity.py
-│   ├── ts_momentum.py
-│   ├── xsm.py
-│   ├── liquidation_flush.py
-│   ├── diversified_hold.py       # Benchmark baseline
-│   └── strategy_template.py
-├── optimization/            
-│   └── grid_search.py            
-├── validation/             
-│   ├── walk_forward.py           
-│   └── path_randomization.py     
-└── visualization/          
-    └── indicators.py             
+---
+
+## Architecture à Deux Tiers
+
+Le projet sépare rigoureusement la recherche d'alpha vectorisée du moteur d'exécution événementielle et de vérification institutionnelle :
+
+```mermaid
+graph TD
+    A[Données Historiques & Live CCXT / Hyperliquid] --> B[Tier 1: VectorFlow Research Lab]
+    B -->|Hypothèses & Paramètres Éprouvés| C[Tier 2: Hyperbot Execution & Verification]
+    B --> D[VectorBT: Grilles, Facteurs, Sweeps 40+ Actifs]
+    C --> E[NautilusTrader: Moteur Événementiel Sub-Seconde]
+    C --> F[Live Gateways: Bybit V5 & Hyperliquid L1]
+    C --> G[Reconciliation: Écart Live vs Backtest]
 ```
 
-## Acquisition de Données
+### 1. Tier 1 : `vectorflow` (Laboratoire de Recherche VectorBT)
+- **Rôle** : Exploration de facteurs, criblage cross-sectionnel haute largeur ($40+$ actifs), balayage paramétrique et validation statistique rapide.
+- **Moteur** : **VectorBT**.
+- **Sémantique d'exécution** : Remplissage vectorisé au niveau barre avec décalage causal strict (`.shift(1)`), friction modélisée proportionnellement aux transactions (`fee_rate + slippage`).
+- **Structure** :
+  ```
+  vectorflow/
+  ├── core/          # Configuration, data loader, static portfolio builder, paths
+  ├── strategies/    # 7 stratégies enregistrées avec signatures vbt.Portfolio
+  ├── optimization/  # Grid search exhaustif et Monte Carlo paramétrique
+  ├── validation/    # Block-bootstrap stationnaire, OOS split, brackets intraday, ledger de funding
+  ├── visualization/ # Indicateurs graphiques et tracés Plotly
+  └── utils/         # Métriques de portefeuille et validateurs
+  ```
 
-### 1. Script de téléchargement intégré
+### 2. Tier 2 : `hyperbot` (Exécution & Vérification Institutionnelle NautilusTrader)
+- **Rôle** : Nœud de trading live sous contraintes de prop firm, disjoncteurs Start-of-Day (SOD) en temps réel, simulation d'ordres réalistes et audit de réconciliation balance live.
+- **Moteur** : **NautilusTrader** (C-level event-driven engine, voir [`docs/NAUTILUS_NATIVE_ARCHITECTURE.md`](docs/NAUTILUS_NATIVE_ARCHITECTURE.md)).
+- **Sémantique d'exécution** : Fills événementiels au tick/barre, ordres limites/IOC, modélisation fine du carnet d'ordres, disjoncteur SOD (-80 bps à -220 bps de l'équité à 00:00 UTC), et barrière statique absorbante (arrêt immédiat sur plancher $23,500).
+- **Structure** :
+  ```
+  hyperbot/
+  ├── execution/     # Stratégies natives Nautilus (PcaSprinter, ProprCppi), live node, Bybit V5, monitoring
+  └── validation/    # nautilus_backtest, nautilus_verification, balance reconciliation
+  ```
 
-```bash
-# Crypto via CCXT (Binance)
-python scripts/download_data.py crypto --symbol BTC/USDT --timeframe 1h --days 30
+---
 
-# Forex via Dukascopy
-python scripts/download_data.py forex --symbol EURUSD --timeframe h1 --days 365
+## Comparaison des Moteurs & Sémantique
 
-# Multiple paires
-python scripts/download_data.py crypto --symbol BTC/USDT,ETH/USDT --timeframe 5m --days 7
-```
+| Propriété | Tier 1 : VectorBT (`vectorflow`) | Tier 2 : NautilusTrader (`hyperbot`) |
+|---|---|---|
+| **Objectif principal** | Génération d'hypothèses, tri factoriel, grilles d'optimisation | Exécution temps réel, barrières prop firm, vérification institutionnelle |
+| **Résolution temporelle** | Barres discrètes (1h, 1d) vectorisées en matrices NumPy | Événements asynchrones sub-milliseconde, ticks & barres OHLCV |
+| **Exécution & Fills** | `from_orders(..., size_type="targetpercent")` décalé de 1 barre | Machine à états d'ordres (Submitted, Accepted, Filled), slippage IOC |
+| **Gestion des barrières** | Simulation de trajectoires post-hoc (Monte Carlo) | Disjoncteur actif au sein de la boucle de trading (`on_quote_tick`) |
+| **Friction & Coûts** | Modèle linéaire sur notionnel tradé (0.04% fee + 0.01% slip) | Tiers de frais maker/taker d'échange, slippage empirique au tick |
+| **Source de Vérité** | Équité théorique de recherche | Balance réelle de compte et réconciliation post-session |
 
-### 2. yfinance (stocks/ETF)
-
-```python
-import yfinance as yf
-import vectorbt as vbt
-
-# Télécharger données
-data = yf.download("SPY", start="2020-01-01", end="2024-01-01")
-
-# Sauvegarder pour utilisation avec VectorFlow
-data.to_csv("data/SPY.csv")
-
-# Ou utiliser directement avec VectorBT
-portfolio = vbt.Portfolio.from_signals(
-    close=data["Close"],
-    entries=entries,
-    exits=exits
-)
-```
-
-### 3. VectorBT Remote
-
-```python
-import vectorbt as vbt
-
-# Télécharger via l'API intégrée de VectorBT
-data = vbt.YFData.download(
-    "BTC-USD",
-    start="2020-01-01",
-    end="2024-01-01",
-    interval="1h"
-)
-
-close = data.get("Close")
-```
-
-### 4. Chargement CSV
-
-```python
-from vectorflow import load_ohlc_csv
-
-# Charge n'importe quel format CSV
-df = load_ohlc_csv("data/BTCUSD.csv")
-
-# Avec filtres temporels
-df = load_ohlc_csv(
-    "data/BTCUSD.csv",
-    start_date="2023-01-01",
-    end_date="2023-12-31"
-)
-```
+---
 
 ## Installation
 
+Prérequis : **Python ≥ 3.12**.
+
 ```bash
 pip install -e .
+# ou
+pip install -r requirements.txt
 ```
 
-## CLI
+> [!WARNING]
+> **Contrainte Plotly** : `plotly` doit impérativement rester en `< 6`. VectorBT enregistre un thème interne qui référence `scattermapbox`, retiré dans Plotly 7. La contrainte est fixée dans `pyproject.toml` et `requirements.txt`.
+
+---
+
+## Démarrage Rapide
+
+### Recherche & Backtest VectorFlow (Tier 1)
 
 ```bash
-python -m vectorflow.cli                    # Mode interactif
-python -m vectorflow.cli vaa                # Exécution directe
-python -m vectorflow.cli vaa --full         # Analyse complète
+# Lancement interactif (sélection de la stratégie et de l'horizon)
+python main.py
+
+# Backtest rapide d'une stratégie
+python main.py pca_dispersion --demo
+python main.py daily_multi_factor
+
+# Pipeline de validation quantitative complet (OOS + Monte Carlo + Walk-Forward)
+python main.py ts_momentum --full
+
+# Validation quantitative institutionnelle
+python -m vectorflow.validation pca_dispersion --simulations 1000
 ```
 
-## API
+### Exécution & Monitoring Hyperbot (Tier 2)
 
-```python
-from vectorflow import create_portfolio, load_ohlc_csv
-from vectorflow.visualization.indicators import add_trade_signals
+```bash
+# Audit pré-vol et vérification du disjoncteur SOD
+python -m hyperbot.execution.nodes.pca_sprinter_node --capital 25000.0 --check-payout
 
-data = load_ohlc_csv("data/ohlc.csv")
-portfolio = create_portfolio("vaa", data, params)
+# Dashboard de monitoring live en mode console (Rich TUI)
+python -m hyperbot.monitoring.account --equity 29715.35
 
-fig = portfolio.plot()
-fig = add_trade_signals(portfolio, fig)
-fig.show()
+# Backtest natif événementiel NautilusTrader
+python -m hyperbot.backtest.pca_backtest
+
+# Réconciliation live vs backtest théorique
+python -m hyperbot.validation.reconciliation --demo
 ```
+
+---
+
+## Stratégies Enregistrées
+
+Toutes les stratégies VectorFlow sont enregistrées statiquement dans [`vectorflow/core/portfolio_builder.py`](vectorflow/core/portfolio_builder.py) :
+
+| Identifiant | Fichier Source | Thème & Logique Quantitative |
+|---|---|---|
+| `adaptive_trend_reversion` | [`vectorflow/strategies/adaptive_trend_reversion.py`](vectorflow/strategies/adaptive_trend_reversion.py) | Vitesse de Kalman (Ernie Chan) + KAMA + Connors Flush RSI(2) + Carry |
+| `daily_multi_factor` | [`vectorflow/strategies/daily_multi_factor.py`](vectorflow/strategies/daily_multi_factor.py) | Facteurs cross-sectionnels (momentum, funding slope, vol) sur 10 perps |
+| `diversified_hold` | [`vectorflow/strategies/diversified_hold.py`](vectorflow/strategies/diversified_hold.py) | Portefeuille équipondéré passif — **référence benchmark** |
+| `emerald_reversion` | [`vectorflow/strategies/emerald_reversion.py`](vectorflow/strategies/emerald_reversion.py) | Réversion cross-sectionnelle bear (Emerald 2025) + Dollar Neutrality + Deadband Carver + Lock-in Propr |
+| `pca_dispersion` | [`vectorflow/strategies/pca_dispersion.py`](vectorflow/strategies/pca_dispersion.py) | Décomposition factorielle PC1-PC3 + Sortino Risk Parity + Bear Sleeve + Macro Gate |
+| `pivot_trend` | [`vectorflow/strategies/pivot_trend.py`](vectorflow/strategies/pivot_trend.py) | Breakout de pivot trend (portage Pine Script v6 causal) sur BTC 15m |
+| `prop_firm_multi_factor` | [`vectorflow/strategies/prop_firm_multi_factor.py`](vectorflow/strategies/prop_firm_multi_factor.py) | Multi-facteurs + dimensionnement dynamique CPPI pour barrières prop firm |
+| `ts_momentum` | [`vectorflow/strategies/ts_momentum.py`](vectorflow/strategies/ts_momentum.py) | Time-series momentum multi-actifs avec sizing inverse-volatilité |
+
+Les stratégies d'exécution haute précision correspondantes pour NautilusTrader résident dans [`hyperbot/strategies/`](hyperbot/strategies/) (`emerald_reversion.py`, `pca_sprinter.py`, `propr_cppi_dispersion.py`).
+
+---
 
 ## Configuration
 
-Fichier YAML dans `config/`:
+Toutes les configurations sont centralisées dans le dossier unique [`config/`](config/) :
 
-```yaml
-parameters:
-  entry_threshold: 0.5
-  stop_atr_mult: 2.0
-  initial_cash: 10000
-  fee: 0.0004
-
-csv_path: "data/ohlc.csv"
-
-optimization_grid:
-  # Discrete values: a list is always taken literally
-  entry_threshold: [0.3, 0.5, 0.7]
-  # Range: use the explicit start/end/step dict
-  stop_atr_mult: {start: 1.5, end: 3.0, step: 0.5}
+```
+config/
+├── adaptive_trend_reversion.yaml
+├── daily_multi_factor.yaml
+├── diversified_hold.yaml
+├── pca_dispersion.yaml
+├── pivot_trend.yaml
+├── propr_classic_1step.yaml
+├── prop_firm_multi_factor.yaml
+└── ts_momentum.yaml
 ```
 
-## Dépendances
+Guide détaillé des hyperparamètres : [`config/CONFIG_GUIDE.md`](config/CONFIG_GUIDE.md).
 
-- Python 3.8+
-- vectorbt
-- numpy, pandas
-- plotly
-- pyyaml
+---
+
+## Tests & Régression
+
+Exécution de la suite de tests complète :
+
+```bash
+pytest -q
+```
+
+Tests ciblés :
+```bash
+# Validation du laboratoire VectorFlow
+pytest tests/test_daily_multi_factor.py tests/test_pca_dispersion.py tests/test_pivot_trend.py -q
+
+# Validation du moteur NautilusTrader & Live
+pytest tests/test_pca_sprinter_nautilus.py tests/test_propr_cppi_nautilus.py tests/test_nautilus_verification.py -q
+
+# Validation du registre et de la résolution de configuration
+pytest tests/test_refactored_core.py -q
+```
+
+---
+
+## Documentation de Référence
+
+- [`AGENTS.md`](AGENTS.md) — Règles fondamentales, invariants et protocole zéro fabrication.
+- [`docs/METHODOLOGY.md`](docs/METHODOLOGY.md) — Méthodologie quantitative et critères d'ablation.
+- [`docs/NAUTILUS_NATIVE_ARCHITECTURE.md`](docs/NAUTILUS_NATIVE_ARCHITECTURE.md) — Spécification d'architecture native NautilusTrader & Hyperbot.
+- [`docs/QUANTITATIVE_AUDIT_REPORT.md`](docs/QUANTITATIVE_AUDIT_REPORT.md) — Rapport d'audit quantitatif et de robustesse.
+- [`docs/PROPFIRM_HYPERLIQUID_EXECUTION_SPEC.md`](docs/PROPFIRM_HYPERLIQUID_EXECUTION_SPEC.md) — Spécification d'exécution institutionnelle Hyperliquid.
+- [`TODO.MD`](TODO.MD) — Feuille de route et suivi des développements.
+
+---
+
+## Licence
+
+MIT (voir [`pyproject.toml`](pyproject.toml)).

@@ -4,8 +4,11 @@
 parameters:
   lookback_window: 720     # ~30 days of hourly bars for the momentum signal
   vol_window: 336          # ~14 days of hourly bars for realized volatility
-  target_volatility: 0.30  # annualized target vol per asset (crypto is high-vol)
+  target_volatility: 0.15  # cooled to code default; 0.30 overheated gross on 3 coins
   max_leverage: 1.0        # cap per-asset weight (no leverage)
+  max_gross_exposure: 1.0  # cap sum|weights|; breaching rows scale down proportionally
+  fee_rate: 0.00055         # per-side fee (no more frictionless default)
+  slippage: 0.0001         # per-side slippage
   long_only: true          # long/cash rather than long/short
   freq: "1h"
   bars_per_year: 8760      # 24 * 365 for hourly crypto annualization

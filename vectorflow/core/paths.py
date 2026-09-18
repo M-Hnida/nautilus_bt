@@ -7,6 +7,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 CONFIG_DIRECTORY = PROJECT_ROOT / "config"
 DATA_DIRECTORY = PROJECT_ROOT / "data"
 PLOTS_DIRECTORY = PROJECT_ROOT / "plots"
+ARTIFACTS_DIRECTORY = PROJECT_ROOT / "artifacts"
 
 
 def ensure_directories_exist() -> None:
@@ -14,6 +15,7 @@ def ensure_directories_exist() -> None:
     CONFIG_DIRECTORY.mkdir(parents=True, exist_ok=True)
     DATA_DIRECTORY.mkdir(parents=True, exist_ok=True)
     PLOTS_DIRECTORY.mkdir(parents=True, exist_ok=True)
+    ARTIFACTS_DIRECTORY.mkdir(parents=True, exist_ok=True)
 
 
 def get_config_path(strategy_name: str) -> Path:
@@ -47,3 +49,23 @@ def get_data_path(filename: str) -> Path:
         return project_relative_path
 
     return repo_data_path
+
+
+def get_plot_path(filename: str) -> Path:
+    """Resolve an artefact path inside PLOTS_DIRECTORY, creating it if needed."""
+    direct_path = Path(filename)
+    if direct_path.is_absolute():
+        return direct_path
+
+    PLOTS_DIRECTORY.mkdir(parents=True, exist_ok=True)
+    return PLOTS_DIRECTORY / filename
+
+
+def get_artifact_path(filename: str) -> Path:
+    """Resolve a run-artefact path inside ARTIFACTS_DIRECTORY, creating it if needed."""
+    direct_path = Path(filename)
+    if direct_path.is_absolute():
+        return direct_path
+
+    ARTIFACTS_DIRECTORY.mkdir(parents=True, exist_ok=True)
+    return ARTIFACTS_DIRECTORY / filename

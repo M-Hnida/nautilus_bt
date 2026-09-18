@@ -6,7 +6,7 @@ Provides industry-grade Plotly visual overlays:
 1. Individual trade threads ("fils") connecting entry and exit with distinct palettes.
 2. Projected Take-Profit (TP) and Stop-Loss (SL) level boundary lines per trade.
 3. Interactive hover tooltips with complete trade telemetry (PnL, duration, R:R).
-4. Multi-indicator overlays (Supertrend, Kalman, MAs) and dedicated subplots (Funding, RSI, Entropy).
+4. Multi-indicator overlays (EMA, Bands, MAs) and dedicated subplots (Funding, RSI, Entropy).
 """
 
 from dataclasses import dataclass, field
@@ -36,8 +36,8 @@ LOSS_PALETTE: List[str] = [
     "#E63946",  # Imperial Scarlet
 ]
 
-DEFAULT_TP_COLOR: str = "rgba(0, 227, 150, 0.75)"
-DEFAULT_SL_COLOR: str = "rgba(255, 69, 96, 0.75)"
+DEFAULT_TP_COLOR: str = "#00E396"
+DEFAULT_SL_COLOR: str = "#FF4560"
 DEFAULT_CONNECTOR_WIDTH: int = 2
 DEFAULT_TP_SL_WIDTH: int = 1
 
@@ -46,8 +46,8 @@ DEFAULT_TP_SL_WIDTH: int = 1
 class PlotSettings:
     """Configuration settings for trade signals, TP/SL lines, and indicators."""
     show_trade_threads: bool = True
-    differentiate_trades: bool = True
-    show_tp_sl: bool = True
+    differentiate_trades: bool = False
+    show_tp_sl: bool = False
     default_tp_stop: Optional[float] = None
     default_sl_stop: Optional[float] = None
     show_markers: bool = True
@@ -117,6 +117,10 @@ def add_trade_signals(
     portfolio: Any,
     fig: go.Figure,
     settings: Optional[PlotSettings] = None,
+    symbol: Optional[str] = None,
+    row: int = 1,
+    col: int = 1,
+    max_trades: Optional[int] = None,
     **kwargs: Any,
 ) -> go.Figure:
     """
@@ -127,6 +131,10 @@ def add_trade_signals(
         portfolio: VectorBT Portfolio backtest instance
         fig: Existing Plotly figure
         settings: Optional PlotSettings instance for complete visual customization
+        symbol: Optional symbol filter for multi-asset portfolios
+        row: Subplot row index (1-indexed)
+        col: Subplot col index (1-indexed)
+        max_trades: Optional max trades to render
         **kwargs: Fallback parameters passed for backwards compatibility
 
     Returns:
@@ -135,8 +143,8 @@ def add_trade_signals(
     if settings is None:
         settings = PlotSettings(
             show_trade_threads=kwargs.get("show_trade_threads", True),
-            differentiate_trades=kwargs.get("differentiate_trades", True),
-            show_tp_sl=kwargs.get("show_tp_sl", True),
+            differentiate_trades=kwargs.get("differentiate_trades", False),
+            show_tp_sl=kwargs.get("show_tp_sl", False),
             default_tp_stop=kwargs.get("default_tp_stop", kwargs.get("tp_stop", None)),
             default_sl_stop=kwargs.get("default_sl_stop", kwargs.get("sl_stop", None)),
             show_markers=kwargs.get("show_markers", True),
@@ -155,6 +163,18 @@ def add_trade_signals(
 
     trades_df = trades.to_pd() if hasattr(trades, "to_pd") else pd.DataFrame(trades)
 
+    # Asset/symbol filtering
+    target_col_idx: Optional[int] = None
+    if symbol is not None and isinstance(close_prices, pd.DataFrame):
+        if symbol in close_prices.columns:
+            target_col_idx = int(close_prices.columns.get_loc(symbol))
+            trades_df = trades_df[trades_df["col"] == target_col_idx].reset_index(drop=True)
+    elif isinstance(close_prices, pd.DataFrame) and len(close_prices.columns) > 1:
+        if "col" in trades_df.columns and not trades_df.empty:
+            top_col = trades_df["col"].value_counts().index[0]
+            target_col_idx = int(top_col)
+            trades_df = trades_df[trades_df["col"] == target_col_idx].reset_index(drop=True)
+
     # Date range filtering
     if settings.start_date or settings.end_date:
         mask = pd.Series(True, index=trades_df.index)
@@ -164,8 +184,11 @@ def add_trade_signals(
             mask &= wrapper.index[trades_df["exit_idx"]] <= pd.Timestamp(settings.end_date)
         trades_df = trades_df[mask].reset_index(drop=True)
 
-        if len(trades_df) == 0:
-            return fig
+    if len(trades_df) == 0:
+        return fig
+
+    if max_trades is not None and len(trades_df) > max_trades:
+        trades_df = trades_df.iloc[-max_trades:].reset_index(drop=True)
 
     # Auto-detect portfolio TP/SL if not explicitly provided
     tp_stop = settings.default_tp_stop
@@ -176,9 +199,17 @@ def add_trade_signals(
         sl_stop = float(portfolio.sl_stop)
 
     # Check whether fig has subplots or is a standalone figure
-    grid_kwargs = {"row": 1, "col": 1} if hasattr(fig, "_grid_ref") and fig._grid_ref is not None else {}
+    grid_kwargs = {"row": row, "col": col} if hasattr(fig, "_grid_ref") and fig._grid_ref is not None else {}
 
-    # Collect marker coordinates
+    # Accumulate trade threads and markers
+    win_x: List[Any] = []
+    win_y: List[float] = []
+    win_text: List[str] = []
+
+    loss_x: List[Any] = []
+    loss_y: List[float] = []
+    loss_text: List[str] = []
+
     long_entries: List[Tuple[Any, float, str]] = []
     short_entries: List[Tuple[Any, float, str]] = []
     exits_data: List[Tuple[Any, float, str, str]] = []
@@ -191,42 +222,33 @@ def add_trade_signals(
         entry_idx = int(trade["entry_idx"])
         exit_idx = int(trade["exit_idx"])
 
-        # Resolve prices across DataFrame or Series
-        col_name = "Price"
+        col_name = symbol or "Asset"
         if isinstance(close_prices, pd.DataFrame):
-            col_idx = int(trade.get("col", 0))
-            col_name = str(close_prices.columns[col_idx])
-            entry_price = float(close_prices.iloc[entry_idx, col_idx])
-            exit_price = float(close_prices.iloc[exit_idx, col_idx])
+            c_idx = int(trade.get("col", 0))
+            col_name = str(close_prices.columns[c_idx])
+            entry_px_default = float(close_prices.iloc[entry_idx, c_idx])
+            exit_px_default = float(close_prices.iloc[exit_idx, c_idx])
         else:
-            entry_price = float(close_prices.iloc[entry_idx])
-            exit_price = float(close_prices.iloc[exit_idx])
+            entry_px_default = float(close_prices.iloc[entry_idx])
+            exit_px_default = float(close_prices.iloc[exit_idx])
+
+        entry_price = float(trade["entry_price"]) if "entry_price" in trade and not pd.isna(trade["entry_price"]) else entry_px_default
+        exit_price = float(trade["exit_price"]) if "exit_price" in trade and not pd.isna(trade["exit_price"]) else exit_px_default
 
         entry_date = wrapper.index[entry_idx]
         exit_date = wrapper.index[exit_idx]
 
-        # Trade direction and PnL calculation
-        size = float(trade.get("size", 1.0))
-        is_long = size > 0 if size != 0 else True
+        # Trade direction
+        direction_val = trade.get("direction", 0)
+        is_long = (direction_val == 0) if "direction" in trade else (float(trade.get("size", 1.0)) >= 0)
         direction_str = "LONG" if is_long else "SHORT"
 
         pnl = float(trade.get("pnl", (exit_price - entry_price) if is_long else (entry_price - exit_price)))
         pnl_pct = float(trade.get("return", ((exit_price / entry_price - 1.0) if is_long else (1.0 - exit_price / entry_price)))) * 100.0
         duration_bars = exit_idx - entry_idx
-
-        # Assign differentiated thread color
         is_profit = pnl > 0
-        if settings.differentiate_trades:
-            if is_profit:
-                thread_color = PROFIT_PALETTE[profit_idx % len(PROFIT_PALETTE)]
-                profit_idx += 1
-            else:
-                thread_color = LOSS_PALETTE[loss_idx % len(LOSS_PALETTE)]
-                loss_idx += 1
-        else:
-            thread_color = settings.tp_color if is_profit else settings.sl_color
 
-        # Determine exit outcome tag
+        # Outcome tag
         outcome_tag = "Signal Exit"
         if tp_stop is not None:
             if (is_long and exit_price >= entry_price * (1.0 + tp_stop * 0.99)) or \
@@ -237,41 +259,49 @@ def add_trade_signals(
                (not is_long and exit_price >= entry_price * (1.0 + sl_stop * 1.01)):
                 outcome_tag = "Stop-Loss Hit 🛑"
 
-        # 1. Draw Position Thread ('fil') connecting entry to exit
+        thread_hover = (
+            f"<b>Trade #{idx + 1} ({direction_str} {col_name})</b><br>"
+            f"Entry: {entry_date.strftime('%Y-%m-%d %H:%M')} @ ${entry_price:,.2f}<br>"
+            f"Exit:  {exit_date.strftime('%Y-%m-%d %H:%M')} @ ${exit_price:,.2f}<br>"
+            f"PnL:   {'+' if pnl > 0 else ''}${pnl:,.2f} ({pnl_pct:+.2f}%)<br>"
+            f"Duration: {duration_bars} bars<br>"
+            f"Outcome: {outcome_tag}"
+        )
+
         if settings.show_trade_threads:
-            thread_hover = (
-                f"<b>Trade #{idx + 1} ({direction_str} {col_name})</b><br>"
-                f"Entry: {entry_date.strftime('%Y-%m-%d %H:%M')} @ ${entry_price:,.2f}<br>"
-                f"Exit:  {exit_date.strftime('%Y-%m-%d %H:%M')} @ ${exit_price:,.2f}<br>"
-                f"PnL:   {'+' if pnl > 0 else ''}${pnl:,.2f} ({pnl_pct:+.2f}%)<br>"
-                f"Bars:  {duration_bars} bars<br>"
-                f"Exit:  {outcome_tag}"
-            )
-            fig.add_trace(
-                go.Scatter(
-                    x=[entry_date, exit_date],
-                    y=[entry_price, exit_price],
-                    mode="lines",
-                    line=dict(color=thread_color, width=settings.thread_line_width),
-                    name=f"Trade #{idx + 1} ({direction_str})",
-                    hoverinfo="text",
-                    hovertext=thread_hover,
-                    legendgroup=f"trade_{idx + 1}",
-                    showlegend=False,
-                ),
-                **grid_kwargs,
-            )
-
-        # 2. Draw Projected Take-Profit and Stop-Loss lines
-        if settings.show_tp_sl and (tp_stop is not None or sl_stop is not None):
-            if is_long:
-                tp_price = entry_price * (1.0 + tp_stop) if tp_stop is not None else None
-                sl_price = entry_price * (1.0 - sl_stop) if sl_stop is not None else None
+            if settings.differentiate_trades and len(trades_df) <= 50:
+                thread_color = PROFIT_PALETTE[profit_idx % len(PROFIT_PALETTE)] if is_profit else LOSS_PALETTE[loss_idx % len(LOSS_PALETTE)]
+                if is_profit:
+                    profit_idx += 1
+                else:
+                    loss_idx += 1
+                fig.add_trace(
+                    go.Scatter(
+                        x=[entry_date, exit_date],
+                        y=[entry_price, exit_price],
+                        mode="lines",
+                        line=dict(color=thread_color, width=settings.thread_line_width),
+                        name=f"Trade #{idx + 1} ({direction_str})",
+                        hoverinfo="text",
+                        hovertext=thread_hover,
+                        showlegend=False,
+                    ),
+                    **grid_kwargs,
+                )
             else:
-                tp_price = entry_price * (1.0 - tp_stop) if tp_stop is not None else None
-                sl_price = entry_price * (1.0 + sl_stop) if sl_stop is not None else None
+                if is_profit:
+                    win_x.extend([entry_date, exit_date, None])
+                    win_y.extend([entry_price, exit_price, None])
+                    win_text.extend([thread_hover, thread_hover, None])
+                else:
+                    loss_x.extend([entry_date, exit_date, None])
+                    loss_y.extend([entry_price, exit_price, None])
+                    loss_text.extend([thread_hover, thread_hover, None])
 
-            # Draw TP boundary line
+        # TP / SL projections if enabled
+        if settings.show_tp_sl and (tp_stop is not None or sl_stop is not None):
+            tp_price = entry_price * (1.0 + tp_stop if is_long else 1.0 - tp_stop) if tp_stop is not None else None
+            sl_price = entry_price * (1.0 - sl_stop if is_long else 1.0 + sl_stop) if sl_stop is not None else None
             if tp_price is not None:
                 fig.add_trace(
                     go.Scatter(
@@ -279,16 +309,13 @@ def add_trade_signals(
                         y=[tp_price, tp_price],
                         mode="lines",
                         line=dict(color=settings.tp_color, width=settings.tp_sl_line_width, dash="dot"),
-                        name=f"T#{idx+1} TP",
+                        name="TP Level",
                         hoverinfo="text",
-                        hovertext=f"Trade #{idx+1} TP Level: ${tp_price:,.2f} (+{tp_stop * 100:.1f}%)",
-                        legendgroup=f"trade_{idx + 1}",
+                        hovertext=f"Trade #{idx+1} TP: ${tp_price:,.2f}",
                         showlegend=False,
                     ),
                     **grid_kwargs,
                 )
-
-            # Draw SL boundary line
             if sl_price is not None:
                 fig.add_trace(
                     go.Scatter(
@@ -296,25 +323,55 @@ def add_trade_signals(
                         y=[sl_price, sl_price],
                         mode="lines",
                         line=dict(color=settings.sl_color, width=settings.tp_sl_line_width, dash="dot"),
-                        name=f"T#{idx+1} SL",
+                        name="SL Level",
                         hoverinfo="text",
-                        hovertext=f"Trade #{idx+1} SL Level: ${sl_price:,.2f} (-{sl_stop * 100:.1f}%)",
-                        legendgroup=f"trade_{idx + 1}",
+                        hovertext=f"Trade #{idx+1} SL: ${sl_price:,.2f}",
                         showlegend=False,
                     ),
                     **grid_kwargs,
                 )
 
-        # Collect marker data
+        # Marker coordinates
         if is_long:
-            long_entries.append((entry_date, entry_price, f"Long Entry #{idx+1}<br>Price: ${entry_price:,.2f}"))
+            long_entries.append((entry_date, entry_price, f"Long Entry #{idx+1}<br>{entry_date.strftime('%Y-%m-%d %H:%M')}<br>Price: ${entry_price:,.2f}"))
         else:
-            short_entries.append((entry_date, entry_price, f"Short Entry #{idx+1}<br>Price: ${entry_price:,.2f}"))
+            short_entries.append((entry_date, entry_price, f"Short Entry #{idx+1}<br>{entry_date.strftime('%Y-%m-%d %H:%M')}<br>Price: ${entry_price:,.2f}"))
 
-        exit_hover = f"Exit #{idx+1}: ${exit_price:,.2f}<br>PnL: {pnl_pct:+.2f}% ({outcome_tag})"
-        exits_data.append((exit_date, exit_price, exit_hover, "#00E396" if is_profit else "#FF4560"))
+        exit_hover = f"Exit #{idx+1} ({col_name})<br>{exit_date.strftime('%Y-%m-%d %H:%M')}<br>Price: ${exit_price:,.2f}<br>PnL: {pnl_pct:+.2f}% ({outcome_tag})"
+        exits_data.append((exit_date, exit_price, exit_hover, settings.tp_color if is_profit else settings.sl_color))
 
-    # 3. Add Entry & Exit Markers
+    # Add batched thread traces
+    if settings.show_trade_threads and not (settings.differentiate_trades and len(trades_df) <= 50):
+        if win_x:
+            fig.add_trace(
+                go.Scatter(
+                    x=win_x,
+                    y=win_y,
+                    mode="lines",
+                    line=dict(color=settings.tp_color, width=settings.thread_line_width),
+                    name="Winning Trades (Entry -> Exit)",
+                    hoverinfo="text",
+                    hovertext=win_text,
+                    legendgroup="win_trades",
+                ),
+                **grid_kwargs,
+            )
+        if loss_x:
+            fig.add_trace(
+                go.Scatter(
+                    x=loss_x,
+                    y=loss_y,
+                    mode="lines",
+                    line=dict(color=settings.sl_color, width=settings.thread_line_width),
+                    name="Losing Trades (Entry -> Exit)",
+                    hoverinfo="text",
+                    hovertext=loss_text,
+                    legendgroup="loss_trades",
+                ),
+                **grid_kwargs,
+            )
+
+    # Add Markers
     if settings.show_markers:
         if long_entries and settings.show_direction:
             lx, ly, ltext = zip(*long_entries)
@@ -323,10 +380,11 @@ def add_trade_signals(
                     x=list(lx),
                     y=list(ly),
                     mode="markers",
-                    marker=dict(color="#00E396", size=10, symbol="triangle-up", line=dict(width=1, color="white")),
+                    marker=dict(color=settings.tp_color, size=9, symbol="triangle-up", line=dict(width=1, color="white")),
                     name="Long Entries",
                     hoverinfo="text",
                     hovertext=list(ltext),
+                    legendgroup="entries_long",
                 ),
                 **grid_kwargs,
             )
@@ -338,10 +396,11 @@ def add_trade_signals(
                     x=list(sx),
                     y=list(sy),
                     mode="markers",
-                    marker=dict(color="#FF4560", size=10, symbol="triangle-down", line=dict(width=1, color="white")),
+                    marker=dict(color=settings.sl_color, size=9, symbol="triangle-down", line=dict(width=1, color="white")),
                     name="Short Entries",
                     hoverinfo="text",
                     hovertext=list(stext),
+                    legendgroup="entries_short",
                 ),
                 **grid_kwargs,
             )
@@ -353,15 +412,16 @@ def add_trade_signals(
                     x=list(ex_dates),
                     y=list(ex_prices),
                     mode="markers",
-                    marker=dict(color=list(ex_colors), size=8, symbol="x", line=dict(width=2, color="white")),
+                    marker=dict(color=list(ex_colors), size=7, symbol="x", line=dict(width=1.5, color="white")),
                     name="Trade Exits",
                     hoverinfo="text",
                     hovertext=list(ex_texts),
+                    legendgroup="exits",
                 ),
                 **grid_kwargs,
             )
 
-    # 4. Add Indicator Overlays if provided
+    # Add Indicator Overlays if provided
     if settings.indicators_overlay:
         for ind_name, ind_series in settings.indicators_overlay.items():
             if isinstance(ind_series, (pd.Series, np.ndarray, list)):

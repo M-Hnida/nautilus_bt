@@ -7,13 +7,23 @@ and integrates funding rate feeds.
 
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Sequence, Union
 import pandas as pd
 
 from vectorflow.core.paths import get_data_path
 
 REQUIRED_COLUMNS = ["open", "high", "low", "close"]
 STANDARD_COLUMNS = ["open", "high", "low", "close", "volume"]
+
+#: Core research universe: the liquid USDT-perp majors with full 3-year history.
+#: Callers with a wider or narrower book should pass `symbols` explicitly.
+DEFAULT_UNIVERSE: List[str] = [
+    "BTCUSDT", "ETHUSDT", "SOLUSDT", "DOGEUSDT", "AVAXUSDT",
+    "NEARUSDT", "LINKUSDT", "BNBUSDT", "ADAUSDT", "APTUSDT",
+]
+
+#: Filename template for the hourly futures series that carries a funding column.
+FUNDING_CSV_TEMPLATE = "{symbol}_1h_futures_with_funding.csv"
 
 
 def load_ohlc_csv(
@@ -54,7 +64,10 @@ def load_ohlc_csv(
 
     # Ensure index is DatetimeIndex
     if not isinstance(dataframe.index, pd.DatetimeIndex):
-        dataframe.index = pd.to_datetime(dataframe.index, utc=True)
+        try:
+            dataframe.index = pd.to_datetime(dataframe.index, utc=True, format="ISO8601")
+        except (ValueError, TypeError):
+            dataframe.index = pd.to_datetime(dataframe.index, utc=True, format="mixed")
     elif dataframe.index.tz is None:
         dataframe.index = dataframe.index.tz_localize("UTC")
 
@@ -171,3 +184,82 @@ def data_index(data: Any) -> pd.DatetimeIndex:
     """DatetimeIndex of a single DataFrame or a dict of frames."""
     frame = data if isinstance(data, pd.DataFrame) else next(iter(data.values()))
     return frame.index
+
+
+# =============================================================================
+# Universe loading
+# -----------------------------------------------------------------------------
+# Before this existed, 17 separate research scripts each re-implemented their own
+# `load_universe` / `load_universe_data` / `load_dataset` helper around the same
+# three lines: resolve the CSV, read it, normalise the index to UTC. These are the
+# single canonical versions.
+#
+# Note on `load_ohlc_csv` reuse: that loader additionally standardises column names,
+# enforces REQUIRED_COLUMNS and applies date filtering. Routing the universe loader
+# through it would silently change the frame contract for existing callers, so this
+# deliberately performs the plain read that the scripts it replaces performed. The
+# only normalisation applied is the timezone-aware UTC DatetimeIndex they all shared.
+# =============================================================================
+
+
+def load_symbol(
+    symbol: str,
+    start_date: Optional[Union[str, datetime]] = None,
+    end_date: Optional[Union[str, datetime]] = None,
+) -> pd.DataFrame:
+    """
+    Load one hourly futures frame (OHLCV + funding) for a single symbol.
+
+    Args:
+        symbol: Base symbol, e.g. ``"BTCUSDT"``.
+        start_date: Optional inclusive lower bound on the index.
+        end_date: Optional inclusive upper bound on the index.
+
+    Returns:
+        DataFrame indexed by a timezone-aware UTC DatetimeIndex.
+
+    Raises:
+        FileNotFoundError: If the funding CSV for the symbol is missing.
+    """
+    file_path = get_data_path(FUNDING_CSV_TEMPLATE.format(symbol=symbol))
+    if not file_path.is_file():
+        raise FileNotFoundError(f"Dataset for {symbol} not found at {file_path}")
+
+    dataframe = pd.read_csv(file_path, index_col=0, parse_dates=True)
+    if not isinstance(dataframe.index, pd.DatetimeIndex):
+        dataframe.index = pd.to_datetime(dataframe.index, utc=True)
+    elif dataframe.index.tz is None:
+        dataframe.index = dataframe.index.tz_localize("UTC")
+
+    if start_date is not None:
+        dataframe = dataframe.loc[dataframe.index >= pd.Timestamp(start_date, tz="UTC")]
+    if end_date is not None:
+        dataframe = dataframe.loc[dataframe.index <= pd.Timestamp(end_date, tz="UTC")]
+
+    return dataframe
+
+
+def load_universe(
+    symbols: Optional[Sequence[str]] = None,
+    start_date: Optional[Union[str, datetime]] = None,
+    end_date: Optional[Union[str, datetime]] = None,
+) -> Dict[str, pd.DataFrame]:
+    """
+    Load hourly futures frames (OHLCV + funding) for a universe of symbols.
+
+    Args:
+        symbols: Symbols to load. Defaults to :data:`DEFAULT_UNIVERSE`.
+        start_date: Optional inclusive lower bound applied to every frame.
+        end_date: Optional inclusive upper bound applied to every frame.
+
+    Returns:
+        ``{symbol: DataFrame}`` in the order requested. Frames are NOT aligned to a
+        common index; callers that need a rectangular panel should use
+        :func:`vectorflow.strategies.daily_multi_factor.extract_resampled_series`,
+        which aligns on the intersection and drops incomplete assets.
+    """
+    universe = list(DEFAULT_UNIVERSE if symbols is None else symbols)
+    return {
+        symbol: load_symbol(symbol, start_date=start_date, end_date=end_date)
+        for symbol in universe
+    }

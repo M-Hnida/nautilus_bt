@@ -31,10 +31,23 @@ htmlcov/
 
 # Project specific
 /data
+/books
+scratch/
+misc/
+.agent/
+.agents/
 
 # Generated artifacts
 *.html
+*.png
+*.parquet
+*.sqlite*
+*.db
+*.log
 optimization_results.csv
+/artifacts
+plots/*.html
+plots/*.png
 
 # Environment
 .env

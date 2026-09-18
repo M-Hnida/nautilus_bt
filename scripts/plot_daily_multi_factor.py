@@ -16,7 +16,7 @@ import matplotlib.dates as mdates
 import numpy as np
 import pandas as pd
 from vectorflow.core.config_manager import load_strategy_config
-from vectorflow.core.paths import get_data_path
+from vectorflow.core.data_loader import load_symbol as _load_symbol
 from vectorflow.strategies.daily_multi_factor import create_portfolio
 
 DEFAULT_SYMBOLS = [
@@ -36,13 +36,8 @@ ARTIFACT_PATH = Path(r"C:\Users\got\.gemini\antigravity\brain\b20bfb11-15a3-4654
 
 
 def load_dataset(symbol: str) -> pd.DataFrame:
-    file_path = get_data_path(f"{symbol}_1h_futures_with_funding.csv")
-    dataframe = pd.read_csv(file_path, index_col=0, parse_dates=True)
-    if not isinstance(dataframe.index, pd.DatetimeIndex):
-        dataframe.index = pd.to_datetime(dataframe.index, utc=True)
-    elif dataframe.index.tz is None:
-        dataframe.index = dataframe.index.tz_localize("UTC")
-    return dataframe
+    """Thin wrapper over the shared single-symbol loader."""
+    return _load_symbol(symbol)
 
 
 def main() -> None:

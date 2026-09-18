@@ -11,7 +11,12 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 import vectorbt as vbt
-from vectorflow.core.paths import get_data_path
+from vectorflow.core.data_loader import load_universe as _load_universe
+from vectorflow.core.indicators import cross_sectional_zscore
+from vectorflow.strategies.daily_multi_factor import (
+    compute_rolling_information_coefficient as compute_rolling_ic,
+    extract_resampled_series,
+)
 
 SYMBOLS = ["BTCUSDT", "ETHUSDT", "SOLUSDT"]
 SPLIT_DATE = "2025-09-07"
@@ -21,27 +26,19 @@ INITIAL_CASH = 10000.0
 
 
 def load_daily_data():
-    dfs = {}
-    for sym in SYMBOLS:
-        p = get_data_path(f"{sym}_1h_futures_with_funding.csv")
-        df = pd.read_csv(p, index_col=0, parse_dates=True)
-        if df.index.tz is None:
-            df.index = df.index.tz_localize("UTC")
-        d_close = df["close"].resample("1D").last()
-        d_vol = df["volume"].resample("1D").sum()
-        d_fund = df["funding"].resample("1D").sum()
-        dfs[sym] = pd.DataFrame({"close": d_close, "volume": d_vol, "funding": d_fund}).dropna()
+    """
+    Daily close/volume/funding panels for :data:`SYMBOLS`.
 
-    closes = pd.DataFrame({s: dfs[s]["close"] for s in SYMBOLS}).dropna()
-    volumes = pd.DataFrame({s: dfs[s]["volume"] for s in SYMBOLS}).dropna()
-    fundings = pd.DataFrame({s: dfs[s]["funding"] for s in SYMBOLS}).dropna()
-    return closes, volumes, fundings
+    Composes the shared universe loader with the canonical resampler. The previous
+    local implementation was verified bit-identical on the real universe; the
+    canonical version additionally reindexes volume/funding onto the close index
+    instead of dropping rows, so it cannot silently misalign the three panels.
+    """
+    return extract_resampled_series(_load_universe(SYMBOLS), "1D")
 
 
-def cross_sectional_zscore(df: pd.DataFrame) -> pd.DataFrame:
-    m = df.mean(axis=1)
-    s = df.std(axis=1).replace(0, np.nan)
-    return df.sub(m, axis=0).div(s, axis=0).fillna(0.0)
+# `cross_sectional_zscore` is imported from vectorflow.core.indicators (single
+# canonical definition); the previous local copy was verified bit-identical.
 
 
 def compute_base_factors(closes, volumes, fundings):
@@ -61,22 +58,10 @@ def compute_base_factors(closes, volumes, fundings):
     }
 
 
-def compute_rolling_ic(factor_df: pd.DataFrame, closes: pd.DataFrame, window: int = 30) -> pd.Series:
-    fwd_ret = closes.pct_change()
-    daily_ics = []
-    idx = factor_df.index
-    for i in range(1, len(idx)):
-        dt = idx[i]
-        dt_prev = idx[i - 1]
-        f_vals = factor_df.loc[dt_prev].values
-        r_vals = fwd_ret.loc[dt].values
-        if np.std(f_vals) > 0 and np.std(r_vals) > 0:
-            c, _ = stats.spearmanr(f_vals, r_vals)
-            daily_ics.append(c if np.isfinite(c) else 0.0)
-        else:
-            daily_ics.append(0.0)
-    ic_s = pd.Series(daily_ics, index=idx[1:])
-    return ic_s.rolling(window).mean().reindex(idx).fillna(0.0)
+# `compute_rolling_ic` is imported from vectorflow.strategies.daily_multi_factor as the
+# canonical causal Spearman IC (imported above under the local name). Verified identical
+# to the previous local copy on NaN-free factor panels, and stricter on panels
+# containing NaNs (the canonical version masks non-finite pairs via np.isfinite).
 
 
 def run_experiment(closes, volumes, fundings, config):

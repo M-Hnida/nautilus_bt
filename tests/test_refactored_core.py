@@ -19,30 +19,29 @@ def test_paths_resolution():
     assert CONFIG_DIRECTORY.is_dir()
     assert (PROJECT_ROOT / "vectorflow").is_dir()
 
-    # Verify liquidation_flush config path resolves
-    config_path = get_config_path("liquidation_flush")
+    # Verify ts_momentum config path resolves
+    config_path = get_config_path("ts_momentum")
     assert config_path.is_file()
 
 
 def test_config_manager_loading():
-    config = load_strategy_config("liquidation_flush")
+    config = load_strategy_config("ts_momentum")
     assert "parameters" in config
     assert "optimization_grid" in config
-    assert config["parameters"]["flush_pct"] == 0.04
-    assert config["parameters"]["hold_h"] == 24
+    assert config["parameters"]["lookback_window"] == 720
+    assert config["parameters"]["long_only"] is True
 
 
 def test_portfolio_builder_registry():
     strategies = get_available_strategies()
-    assert "liquidation_flush" in strategies
-    assert "vaa" in strategies
-    assert "risk_parity" in strategies
+    assert "prop_firm_multi_factor" in strategies
+    assert "ts_momentum" in strategies
 
-    default_params = get_default_parameters("liquidation_flush")
-    assert default_params["flush_lookback_h"] == 24
+    default_params = get_default_parameters("ts_momentum")
+    assert default_params["lookback_window"] == 720
 
-    opt_grid = get_optimization_grid("liquidation_flush")
-    assert "flush_lookback_h" in opt_grid
+    opt_grid = get_optimization_grid("ts_momentum")
+    assert "lookback_window" in opt_grid
 
 
 def test_infer_bars_per_day_and_freq():

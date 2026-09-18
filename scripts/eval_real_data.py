@@ -2,6 +2,8 @@ import numpy as np
 import pandas as pd
 import vectorbt as vbt
 
+from vectorflow.core.data_loader import load_symbol as _load_symbol
+
 
 def run_asset_test(
     symbol: str,
@@ -11,8 +13,7 @@ def run_asset_test(
     hold_bars: int = 24,
     cooldown_bars: int = 12,
 ):
-    path = f"data/{symbol}_1h_futures_with_funding.csv"
-    df = pd.read_csv(path, index_col=0, parse_dates=True)
+    df = _load_symbol(symbol)
 
     # 1. Rolling funding z-score (30 days = 720 hours)
     f_mean = df["funding"].rolling(720, min_periods=72).mean()
@@ -77,7 +78,7 @@ def run_asset_test(
         exits=long_exits,
         short_entries=short_entries,
         short_exits=short_exits,
-        fees=0.0004,
+        fees=0.00055,
         freq="1h",
     )
 

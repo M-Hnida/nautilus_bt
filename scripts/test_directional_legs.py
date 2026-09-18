@@ -2,10 +2,11 @@ import numpy as np
 import pandas as pd
 import vectorbt as vbt
 
+from vectorflow.core.data_loader import load_symbol as _load_symbol
+
 
 def test_directional_legs(symbol: str):
-    path = f"data/{symbol}_1h_futures_with_funding.csv"
-    df = pd.read_csv(path, index_col=0, parse_dates=True)
+    df = _load_symbol(symbol)
 
     # Rolling funding z-score
     f_mean = df["funding"].rolling(720, min_periods=72).mean()
@@ -66,7 +67,7 @@ def test_directional_legs(symbol: str):
         close=df["close"],
         entries=long_entries,
         exits=long_exits,
-        fees=0.0004,
+        fees=0.00055,
         freq="1h",
         direction="longonly",
     )
@@ -76,7 +77,7 @@ def test_directional_legs(symbol: str):
         close=df["close"],
         short_entries=short_entries,
         short_exits=short_exits,
-        fees=0.0004,
+        fees=0.00055,
         freq="1h",
         direction="shortonly",
     )

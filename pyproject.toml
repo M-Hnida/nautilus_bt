@@ -16,10 +16,18 @@ dependencies = [
     "numpy",
     "pandas",
     "vectorbt",
-    "plotly",
+    # plotly 7 removed scattermapbox, which vectorbt's theme registration
+    # still references at import time -> vectorbt import fails on plotly>=7.
+    "plotly<6",
     "scipy",
     "pandas_ta",
     "pyyaml",
+    "requests",
+    "pydantic>=2.0",
+    "pyarrow>=15.0",
+    "eth_account",
+    "msgspec",
+    "rich>=13.0.0",
 ]
 
 [project.optional-dependencies]
@@ -29,11 +37,15 @@ dev = [
     "isort",
     "mypy",
 ]
+nautilus = [
+    "nautilus_trader[visualization]==1.228.0",
+]
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["vectorflow*"]
+include = ["vectorflow*", "hyperbot*"]
 
 [tool.pytest.ini_options]
-addopts = "--ignore=tests/test_all_strategies.py --ignore=tests/test_methodology_compliance.py"
+pythonpath = ["."]
+testpaths = ["tests"]
 

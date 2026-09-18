@@ -8,8 +8,41 @@ csv_path:
 
 parameters:
   timeframe: "1d"
-  gross_exposure_scale: 0.115    # Calibrated gross scale (ensures 40% consistency rule compliance)
-  rebalance_tolerance: 0.03      # 3% buffer
+  # ---------------------------------------------------------------------------
+  # Sizing gears. Numbers below are the MEASURED ones from
+  # scripts/run_survival_calibration.py: 10 symbols, 1094 hourly-bracketed UTC
+  # days (2023-09-09 -> 2026-09-06), causal .shift(1) execution lag, 5 bp of
+  # friction per traded notional, drawdown risk from a 2000-path stationary
+  # block bootstrap (Politis & Romano) with a 2.94-day Politis-White block
+  # length. Artefacts: plots/survival_calibration.{json,png,log.txt}
+  #
+  #   g = 0.115 (current default)  CAGR 4.98%, Sharpe 1.831, realized 3y MaxDD
+  #                                -1.95%, worst day -0.77%,
+  #                                VaR_0.99(MaxDD) = 4.67%, P(MaxDD >= 5%) = 0.6%.
+  #                                Passes the 5% VaR99 criterion with ~7% headroom.
+  #                                Still not "zero breach risk": 0.6% of paths breach.
+  #   g = 0.12321 (survival-calibrated g*) the exact scale where
+  #                                VaR_0.99(MaxDD) = 4.9998% < 5.0%. CAGR 5.34%,
+  #                                Sharpe 1.831, realized MaxDD -2.09%. Only 2.88%
+  #                                of equity is deployed on average ($1,438 of
+  #                                notional on a $50k account).
+  #                                +8% target reached in a median 484 days (15.9 mo),
+  #                                p25 351 d (11.5 mo), p75 653 d (21.5 mo),
+  #                                P(pass) 95.8%, P(ruin) 0.0%.
+  #   g = 0.280 (old "challenge")  VaR_0.99(MaxDD) = 11.10%, P(MaxDD >= 5%) = 70%.
+  #                                The advertised "CAGR 48.7%, MaxDD -6.41%, passes
+  #                                in 25-45 days" was never reproducible.
+  #
+  # Intraday brackets (stop-loss / trailing take-profit) do NOT raise the safe
+  # scale: a bracket bounds one day, MaxDD is the sum of days. Every bracket
+  # tested left the drawdown unchanged or deepened it while costing 9%-92% of
+  # the Sharpe, and not one bought a higher g* than running unbracketed. Only
+  # this number caps the cumulative path.
+  # ---------------------------------------------------------------------------
+  gross_exposure_scale: 0.115    # Default: "Funded Mode". 0.93x the survival scale g* = 0.12321.
+  rebalance_tolerance: 0.05      # 5% buffer (churn control)
+  target_vol: 0.15               # Annualized target vol for target-vol scaler (§5.2)
+  max_asset_weight: 0.30         # Per-asset cap (§5.4)
   lookback_fast: 3
   lookback_slow: 14
   trend_window: 30
@@ -27,11 +60,13 @@ parameters:
   use_dynamic_ic: true
   ic_lookback_days: 30
   use_confidence_gate: true
-  min_confidence: 0.15
-  use_entropy_filter: false
-  entropy_threshold: 0.85
+  min_confidence: 0.20
+  use_entropy_filter: false      # OFF. Not an ablated edge: see METHODOLOGY.md.
+                                 # NOTE this strategy does not wire an entropy_threshold
+                                 # through to compute_target_allocations, so the dead
+                                 # `entropy_threshold` key that used to sit here was purged.
   initial_cash: 50000.0          # $50k Sweet spot account
-  fee_rate: 0.0004
+  fee_rate: 0.00055
   slippage: 0.0001
 
   universe:
@@ -52,8 +87,8 @@ optimization_grid:
     - 0.12
     - 0.15
   rebalance_tolerance:
-    - 0.03
     - 0.05
+    - 0.08
   top_assets_count:
     - 3
     - 4

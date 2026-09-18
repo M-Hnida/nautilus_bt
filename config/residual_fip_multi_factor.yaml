@@ -1,0 +1,150 @@
+strategy: "residual_fip_multi_factor"
+description: "Residual Momentum & Information Discreteness Multi-Factor Strategy -- Propr Classic 1-Step ($25k) champion. Combines dynamic residual momentum purged of BTC beta (Blitz & Hanauer 2024), Frog-in-the-Pan information discreteness penalty (Da et al. 2014), Colin Bennett correlation shock governor, and CPPI dynamic gearing on the static $23,500 floor."
+
+# 26-asset universe (expanded 2026-09-17 from the original 10 assets).
+# Rationale: METHODOLOGY.md §3 (breadth is the structural free lunch) and the
+# audited diversification deficit (effective breadth ~1.3 in the factor study).
+# Only symbols with full 2023-09 coverage are listed: extract_resampled_series
+# builds the panel with .dropna(), so one short-history asset would truncate the
+# whole sample. TIAUSDT/ORDIUSDT/WIFUSDT are excluded for that reason.
+# Validated by scripts/run_walkforward_factor_selection.py (--universe expanded).
+csv_path:
+  - "BTCUSDT_1h_futures_with_funding.csv"
+  - "ETHUSDT_1h_futures_with_funding.csv"
+  - "SOLUSDT_1h_futures_with_funding.csv"
+  - "DOGEUSDT_1h_futures_with_funding.csv"
+  - "AVAXUSDT_1h_futures_with_funding.csv"
+  - "NEARUSDT_1h_futures_with_funding.csv"
+  - "LINKUSDT_1h_futures_with_funding.csv"
+  - "BNBUSDT_1h_futures_with_funding.csv"
+  - "ADAUSDT_1h_futures_with_funding.csv"
+  - "APTUSDT_1h_futures_with_funding.csv"
+  - "AAVEUSDT_1h_futures_with_funding.csv"
+  - "ARBUSDT_1h_futures_with_funding.csv"
+  - "ATOMUSDT_1h_futures_with_funding.csv"
+  - "BCHUSDT_1h_futures_with_funding.csv"
+  - "DOTUSDT_1h_futures_with_funding.csv"
+  - "FILUSDT_1h_futures_with_funding.csv"
+  - "INJUSDT_1h_futures_with_funding.csv"
+  - "LDOUSDT_1h_futures_with_funding.csv"
+  - "LTCUSDT_1h_futures_with_funding.csv"
+  - "OPUSDT_1h_futures_with_funding.csv"
+  - "RUNEUSDT_1h_futures_with_funding.csv"
+  - "SEIUSDT_1h_futures_with_funding.csv"
+  - "SUIUSDT_1h_futures_with_funding.csv"
+  - "TRXUSDT_1h_futures_with_funding.csv"
+  - "UNIUSDT_1h_futures_with_funding.csv"
+  - "XRPUSDT_1h_futures_with_funding.csv"
+
+parameters:
+  timeframe: "1d"
+  initial_cash: 25000.0          # Propr Classic 1-Step $25k challenge
+  static_floor: 23500.0          # 6% STATIC drawdown floor ($23,500)
+  static_barrier: 0.06
+  daily_loss_limit: 0.03         # 3% daily loss limit of start-of-day equity
+  target_profit: 0.10            # 10% target ($2,500)
+
+  # CPPI dynamic gearing
+  use_cppi: true
+  cushion_multiplier: 5.0
+  gear_cap: 0.40
+  rebalance_tolerance: 0.05      # 5% buffer deadband churn control
+
+  # Asset allocation & risk limits
+  top_assets_count: 4
+  max_asset_weight: 0.25         # 25% max weight per asset
+  target_vol: 0.15               # 15% annualized target volatility
+  volatility_window: 20
+  allocation_method: "sortino_risk_parity"
+  btc_regime_window: 50          # 100% cash when BTC < 50-day SMA
+  use_asset_trend_gate: true
+  asset_trend_window: 20
+  use_dispersion_scaling: true
+  dispersion_window: 30
+  dispersion_multiplier: 0.18
+  use_confidence_gate: true
+  min_confidence: 0.20
+
+  # Residual Momentum (Blitz & Hanauer 2024)
+  benchmark_symbol: "BTCUSDT"
+  residual_lookback_days: 30     # Rolling window for BTC beta estimation
+  residual_momentum_window: 14   # Cumulative residual return window
+  residual_weight: 0.30
+  base_score_weight: 0.70
+
+  # Frog-in-the-Pan (Da, Gurun, Warachka 2014)
+  fip_window: 14                 # Return path discreteness window
+
+  # Systemic Correlation Shock Governor (Colin Bennett 2014)
+  use_correlation_governor: true
+  correlation_window: 20
+  correlation_shock_threshold: 0.60
+  correlation_min_scale: 0.60
+
+  # Orthogonal Alt Residual Reversion Sleeve (Bear / Cash Defense)
+  # Kalman Bollinger Bands on beta-purged cumulative residuals
+  # Audited: scale 0.04, z_entry 1.25 → Return +64.97%, Sharpe 1.570, MaxDD 9.39%, PASSED
+  # NOTE: scale 0.06 DISQUALIFIES (WorstSOD -3.16% exceeds 3% daily limit)
+  use_orthogonal_bear_sleeve: true
+  bear_sleeve_scale: 0.04
+  sleeve_z_entry: 1.25
+  kalman_process_noise: 0.0001
+  kalman_measurement_noise: 0.01
+
+  # Multi-factor score lookbacks
+  lookback_fast: 3
+  lookback_slow: 14
+  trend_window: 30
+  funding_window: 3
+  volume_vol_window: 14
+  use_dynamic_ic: true
+  ic_lookback_days: 30
+
+  # Friction & Execution
+  fee_rate: 0.00055              # Bybit V5 taker fee (5.5 bps)
+  slippage: 0.0001               # Realistic execution slippage (1.0 bps)
+  execution_lag_bars: 1          # Strict causal execution lag
+
+  universe:
+    - "BTCUSDT"
+    - "ETHUSDT"
+    - "SOLUSDT"
+    - "DOGEUSDT"
+    - "AVAXUSDT"
+    - "NEARUSDT"
+    - "LINKUSDT"
+    - "BNBUSDT"
+    - "ADAUSDT"
+    - "APTUSDT"
+    - "AAVEUSDT"
+    - "ARBUSDT"
+    - "ATOMUSDT"
+    - "BCHUSDT"
+    - "DOTUSDT"
+    - "FILUSDT"
+    - "INJUSDT"
+    - "LDOUSDT"
+    - "LTCUSDT"
+    - "OPUSDT"
+    - "RUNEUSDT"
+    - "SEIUSDT"
+    - "SUIUSDT"
+    - "TRXUSDT"
+    - "UNIUSDT"
+    - "XRPUSDT"
+
+reporting:
+  save_artifacts: true
+
+ablation:
+  drop_one:
+    - use_orthogonal_bear_sleeve
+    - use_correlation_governor
+    - use_confidence_gate
+    - use_asset_trend_gate
+    - use_dispersion_scaling
+    - use_dynamic_ic
+  sensitivity:
+    bear_sleeve_scale: [0.00, 0.02, 0.04, 0.06]
+    top_assets_count: [2, 3, 4, 5]
+    sleeve_z_entry: [1.0, 1.25, 1.5]
