@@ -409,6 +409,28 @@ def test_friction_breakeven_interpolated_inside_grid():
     assert friction["survives_2x_costs"] is False
 
 
+def test_friction_sensitivity_does_not_double_charge_net_returns():
+    """A VectorBT equity curve is already net at 1x when fees/slippage are configured."""
+    dates = pd.date_range("2026-01-01", periods=100, freq="1D")
+    gross = pd.Series(0.001, index=dates)
+    base_daily_drag = (10.0 / 365.25) * (0.00055 + 0.00010)
+    observed_net = gross - base_daily_drag
+
+    friction = evaluate_friction_sensitivity(
+        observed_net,
+        annual_turnover=10.0,
+        returns_include_base_costs=True,
+        multipliers=(1.0, 2.0),
+    )
+    curve = friction["friction_curve"]
+
+    assert friction["returns_include_base_costs"] is True
+    assert curve[0]["net_total_return"] == pytest.approx(
+        (1.0 + observed_net.iloc[0]) ** len(observed_net) - 1.0
+    )
+    assert curve[1]["net_cagr"] < curve[0]["net_cagr"]
+
+
 def test_stress_test_turnover_scaled_friction():
     """Verify the friction shock scales with real turnover instead of a flat daily fee."""
     dates = pd.date_range("2026-01-01", periods=100, freq="1D")

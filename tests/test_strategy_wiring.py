@@ -8,11 +8,15 @@ and schema validation fail-closed behavior for enhancement parameters.
 
 from __future__ import annotations
 import inspect
+from types import SimpleNamespace
+
+import pandas as pd
 import pytest
 from pydantic import ValidationError
 
 from vectorflow.backtest.runner import BacktestRunner
 from vectorflow.strategies import residual_fip_multi_factor, prop_firm_multi_factor
+from vectorflow.strategies.prop_firm_multi_factor import evaluate_prop_firm_compliance
 from vectorflow.utils.config_validator import StrategyConfigSchema, validate_strategy_config
 
 
@@ -26,6 +30,48 @@ def test_prop_firm_accepts_hourly_data_signature():
     sig = inspect.signature(prop_firm_multi_factor.create_portfolio)
     assert "hourly_data" in sig.parameters
     assert "use_intraday_barriers" in sig.parameters
+
+
+def test_prop_compliance_uses_static_floor_not_peak_to_trough_drawdown():
+    """A gradual pullback can exceed 6% peak-to-trough while staying above Propr's floor."""
+    equity = pd.Series(
+        [25000.0, 27000.0, 26400.0, 25800.0, 25200.0, 26000.0],
+        index=pd.date_range("2026-01-01", periods=6, freq="D"),
+    )
+
+    class Trades:
+        def profit_factor(self):
+            return 1.2
+
+        def win_rate(self):
+            return 0.5
+
+    portfolio = SimpleNamespace(
+        value=lambda: equity,
+        max_drawdown=lambda: -0.0666666667,
+        sharpe_ratio=lambda: 1.0,
+        sortino_ratio=lambda: 1.0,
+        calmar_ratio=lambda: 1.0,
+        annualized_return=lambda: 0.05,
+        total_return=lambda: 0.04,
+        trades=Trades(),
+    )
+
+    result = evaluate_prop_firm_compliance(
+        portfolio,
+        capital=25000.0,
+        max_drawdown_limit=0.06,
+        daily_loss_limit=0.03,
+        consistency_limit=None,
+    )
+
+    assert result["drawdown_measure"] == "static_floor"
+    assert result["static_floor"] == pytest.approx(23500.0)
+    assert result["peak_to_trough_drawdown"] == pytest.approx(-0.0666666667)
+    assert result["max_drawdown"] == pytest.approx(0.0)
+    assert result["max_drawdown_pass"] is True
+    assert result["worst_single_day_pass"] is True
+    assert result["is_compliant"] is True
 
 
 def test_runner_forwards_hourly_data_when_djr_requested():

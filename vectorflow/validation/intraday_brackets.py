@@ -1044,6 +1044,7 @@ def attach_barrier_diagnostics(
     fee_rate: float = 0.0,
     slippage_rate: float = 0.0,
     execution_lag_days: int = 1,
+    signal_weights: Optional[pd.DataFrame] = None,
 ) -> Dict[str, Any]:
     """Attach the hourly bracket audit to a portfolio, from config alone.
 
@@ -1062,11 +1063,14 @@ def attach_barrier_diagnostics(
     ``bracket_cascade_range_threshold`` (an explicit ``null`` disables a bracket),
     ``barrier_target_profit_pct``, ``barrier_drawdown_pct``, ``barrier_daily_loss_limit_pct``,
     ``cushion_multiplier`` / ``gear_cap`` (also honoured under a ``cppi:`` mapping),
-    ``bootstrap_simulations`` and ``bootstrap_seed``.
+    ``bootstrap_simulations`` and ``bootstrap_seed``. ``signal_weights`` may be supplied
+    by the strategy when the generic daily multi-factor signal builder is not the strategy
+    being audited; when omitted, the historical prop-firm multi-factor builder is used.
     """
     params = params or {}
     ohlc, symbols, hour_index = build_hourly_ohlc(data)
-    signal_weights = build_signal_weights(data, params)
+    if signal_weights is None:
+        signal_weights = build_signal_weights(data, params)
     simulation = simulate_bracket_execution(
         ohlc,
         symbols,

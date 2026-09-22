@@ -219,6 +219,13 @@ def main():
     if isinstance(port_val, pd.DataFrame):
         port_val = port_val.sum(axis=1)
     daily_returns = port_val.resample("1D").last().pct_change().dropna()
+    try:
+        records = full_portfolio.orders.records_readable
+        traded_notional = float((records["Size"].abs() * records["Price"]).sum())
+        annual_turnover = traded_notional / max(float(port_val.mean()), 1e-12)
+        annual_turnover /= max(len(port_val) / 365.25, 1e-12)
+    except (AttributeError, KeyError, TypeError, ValueError):
+        annual_turnover = None
 
     mc_results = run_bootstrap_monte_carlo(daily_returns, n_simulations=args.simulations, seed=42)
     s_dist = mc_results["sharpe_distribution"]
@@ -234,7 +241,12 @@ def main():
 
     # 5. Stress Testing
     print("3. EXOGENOUS SHOCK & FRICTION STRESS TESTING...")
-    stress_results = run_stress_test_analysis(daily_returns, market_dump_shock=-0.15, fee_shock_multiplier=2.0)
+    stress_results = run_stress_test_analysis(
+        daily_returns,
+        market_dump_shock=-0.15,
+        fee_shock_multiplier=2.0,
+        annual_turnover=annual_turnover,
+    )
     flash = stress_results["flash_crash_stress"]
     fric = stress_results["friction_shock"]
     print(f"   - Flash Crash Shock (-15% Day Dump): MaxDD {flash['max_drawdown_after_shock']*100:.1f}% (peak-to-trough, midpoint placement)")

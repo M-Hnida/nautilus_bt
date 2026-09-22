@@ -294,6 +294,7 @@ def main() -> int:
     report["friction_sensitivity"] = evaluate_friction_sensitivity(
         strategy_returns,
         annual_turnover=audit_turnover,
+        returns_include_base_costs=True,
     )
     # Friction shock charged at the *measured* turnover, not the legacy flat daily fee.
     # The market dump is scaled by the MEASURED signed net exposure entering each bar

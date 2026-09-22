@@ -214,7 +214,7 @@ def create_portfolio(
         from vectorflow.validation import intraday_brackets as _brackets
 
         ohlc, symbols, hour_index = _brackets.build_hourly_ohlc(hourly_data)
-        signal_weights = _brackets.build_signal_weights(hourly_data, params)
+        signal_weights = buffered_allocations
         # Bracket protection is a *config decision*, not a code default: the committed configs
         # document whether intraday stop-loss / trailing take-profit are ON or OFF and why, and a
         # hardcoded value here silently overrode that. An explicit `null` in the config means
@@ -296,13 +296,15 @@ def evaluate_prop_firm_compliance(
     consistency_limit: Optional[float] = DEFAULT_CONSISTENCY_LIMIT,
     bracket_simulation: Optional[Any] = None,
     gross_exposure_scale: Optional[float] = None,
+    static_floor: Optional[float] = None,
 ) -> Dict[str, Any]:
     """
     Evaluate the daily-bar backtest against the Propr Classic 1-Step rule set
     ($25k, +10% target, 6% static floor, 3% daily loss of start-of-day
     balance, no consistency rule).
 
-    1. Max Drawdown < `max_drawdown_limit`
+    1. Static equity floor is not touched. ``max_drawdown_limit`` is converted
+       to ``capital * (1 - max_drawdown_limit)`` unless ``static_floor`` is supplied.
     2. Worst Daily Loss < `daily_loss_limit`
     3. Consistency: max single-day gain < `consistency_limit` of total
        profit, measured in concurrent equity dollars inside the challenge
@@ -312,13 +314,12 @@ def evaluate_prop_firm_compliance(
     When ``bracket_simulation`` (a BracketSimulation from
     vectorflow.validation.intraday_brackets, or equivalently
     ``portfolio._bracket_simulation`` when set by create_portfolio with
-    use_intraday_barriers=True) is provided, the worst day and max drawdown
-    come from the HOURLY path -- worst intraday print per UTC day from the
-    00:00 open baseline (the prop-firm convention) and intraday max
-    drawdown -- instead of the daily close-to-close proxy, and
-    ``mandatory_stop_loss`` is True (brackets ARE modeled). Otherwise the
-    daily close-to-close proxy is used and intraday touches must be audited
-    separately via intraday_brackets.
+    use_intraday_barriers=True) is provided, the worst day and peak-to-trough
+    drawdown come from the HOURLY path. The static-floor pass/fail decision is
+    always based on the minimum marked equity versus the fixed floor, while
+    the daily-loss check uses the worst intraday print from the 00:00 open
+    baseline. Otherwise, daily close-to-close observations are used and
+    intraday touches must be audited separately via intraday_brackets.
 
     When ``portfolio._funding_pnl`` exists (create_portfolio with
     use_funding=True), funding drag is subtracted from daily returns before
@@ -333,6 +334,8 @@ def evaluate_prop_firm_compliance(
             gross_exposure_scale = None
 
     equity_path = portfolio.value()
+    if isinstance(equity_path, pd.DataFrame):
+        equity_path = equity_path.sum(axis=1)
     daily_returns = equity_path.pct_change().dropna()
 
     # Funding drag: subtract the stored equity-fraction funding P&L.
@@ -344,6 +347,11 @@ def evaluate_prop_firm_compliance(
         except (TypeError, ValueError, AttributeError):
             pass
 
+    floor = (
+        float(static_floor)
+        if static_floor is not None
+        else float(capital) * (1.0 - abs(float(max_drawdown_limit)))
+    )
     mandatory_stop_loss = False
     if bracket_simulation is not None and gross_exposure_scale is not None:
         from vectorflow.validation import intraday_brackets as _brackets
@@ -351,11 +359,14 @@ def evaluate_prop_firm_compliance(
         g = float(gross_exposure_scale)
         worst_series = _brackets.worst_intraday_day_series(bracket_simulation, g)
         perf = _brackets.performance_at(bracket_simulation, g, capital)
+        marked_equity = _brackets.equity_path_at(bracket_simulation, g, capital)
         worst_day = float(worst_series.min()) if len(worst_series) else float(daily_returns.min())
-        max_dd = float(perf["max_drawdown_intraday"])
+        peak_to_trough_dd = float(perf["max_drawdown_intraday"])
+        barrier_loss = min(0.0, (float(np.min(marked_equity)) - float(capital)) / float(capital))
         mandatory_stop_loss = True
     else:
-        max_dd = portfolio.max_drawdown()
+        peak_to_trough_dd = float(portfolio.max_drawdown())
+        barrier_loss = min(0.0, (float(equity_path.min()) - float(capital)) / float(capital))
         worst_day = daily_returns.min()
 
     target_profit = capital * target_profit_rate
@@ -375,9 +386,14 @@ def evaluate_prop_firm_compliance(
     best_day_dollars = float(window_pnl.max()) if len(window_pnl) else 0.0
     consistency_share = (best_day_dollars / window_profit) * 100.0 if window_profit > 0 else 0.0
 
-    dd_pass = abs(max_dd) < max_drawdown_limit
-    day_pass = abs(worst_day) < daily_loss_limit
-    consistency_pass = True if consistency_limit is None else consistency_share < (consistency_limit * 100.0)
+    floor_limit = abs(float(max_drawdown_limit))
+    if static_floor is not None:
+        floor_limit = max(0.0, 1.0 - float(static_floor) / float(capital))
+    dd_pass = (float(np.min(marked_equity)) if bracket_simulation is not None and gross_exposure_scale is not None else float(equity_path.min())) > floor
+    day_pass = bool(abs(worst_day) < daily_loss_limit)
+    consistency_pass = bool(
+        True if consistency_limit is None else consistency_share < (consistency_limit * 100.0)
+    )
 
     all_pass = dd_pass and day_pass and consistency_pass
 
@@ -391,8 +407,12 @@ def evaluate_prop_firm_compliance(
 
     return {
         "is_compliant": all_pass,
-        "max_drawdown": max_dd,
-        "max_drawdown_limit": float(max_drawdown_limit),
+        "max_drawdown": barrier_loss,
+        "peak_to_trough_drawdown": peak_to_trough_dd,
+        "barrier_loss": barrier_loss,
+        "max_drawdown_limit": floor_limit,
+        "static_floor": floor,
+        "drawdown_measure": "static_floor",
         "max_drawdown_pass": dd_pass,
         "worst_single_day": worst_day,
         "daily_loss_limit": float(daily_loss_limit),

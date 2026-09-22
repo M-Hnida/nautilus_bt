@@ -119,6 +119,7 @@ def audit_strategy(name: str, time_range: str | None) -> Dict[str, Any]:
         annual_turnover=turnover,
         base_fee_rate=fee if fee == fee else 0.00055,
         base_slippage=slip if slip == slip else 0.0001,
+        returns_include_base_costs=True,
     )
 
     return {

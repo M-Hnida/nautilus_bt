@@ -12,6 +12,7 @@ Deterministic checks of the mechanics that the survival calibration rests on:
 7. The signal-weight builder falls back on production's own default constants.
 """
 
+from types import SimpleNamespace
 from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -37,6 +38,7 @@ from vectorflow.validation.intraday_brackets import (
     bootstrap_barrier_outcomes,
     bootstrap_day_paths,
     build_hourly_ohlc,
+    attach_barrier_diagnostics,
     daily_returns_at,
     dynamic_gear_barrier_outcomes,
     dynamic_gear_walk,
@@ -617,3 +619,42 @@ def test_signal_weight_builder_falls_back_on_the_production_defaults(monkeypatch
     # create_portfolio also honours the legacy `vol_window` alias; so must this.
     ib.build_signal_weights(data={}, params={"vol_window": 7})
     assert captured["volatility_window"] == 7
+
+
+def test_attach_barrier_diagnostics_uses_supplied_strategy_weights(monkeypatch):
+    """A strategy-specific allocation frame must bypass the generic signal builder."""
+    import vectorflow.validation.intraday_brackets as ib
+
+    supplied = pd.DataFrame(
+        {"AAA": [0.10]}, index=pd.date_range("2024-01-01", periods=1, tz="UTC")
+    )
+    captured: Dict[str, object] = {}
+    simulation = SimpleNamespace(n_days=1)
+
+    monkeypatch.setattr(
+        ib,
+        "build_hourly_ohlc",
+        lambda data: ({}, ["AAA"], pd.date_range("2024-01-01", periods=1, tz="UTC")),
+    )
+    monkeypatch.setattr(
+        ib,
+        "build_signal_weights",
+        lambda data, params: pytest.fail("generic signal builder must not be used"),
+    )
+
+    def fake_simulate(*args, **kwargs):
+        captured["signal_weights"] = args[3]
+        return simulation
+
+    monkeypatch.setattr(ib, "simulate_bracket_execution", fake_simulate)
+    monkeypatch.setattr(
+        ib,
+        "bootstrap_day_paths",
+        lambda simulation, n_simulations, seed: (np.zeros((n_simulations, 1), dtype=np.int64), 1.0),
+    )
+    monkeypatch.setattr(ib, "dynamic_gear_barrier_outcomes", lambda *args, **kwargs: {})
+
+    portfolio = SimpleNamespace()
+    attach_barrier_diagnostics(portfolio, {}, {}, signal_weights=supplied)
+
+    assert captured["signal_weights"] is supplied

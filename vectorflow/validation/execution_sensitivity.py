@@ -193,10 +193,16 @@ def evaluate_friction_sensitivity(
     multipliers: Tuple[float, ...] = DEFAULT_FRICTION_MULTIPLIERS,
     base_fee_rate: float = DEFAULT_BASE_FEE_RATE,
     base_slippage: float = DEFAULT_BASE_SLIPPAGE,
+    returns_include_base_costs: bool = False,
 ) -> Dict[str, Any]:
     """
     Evaluates strategy resilience under increasing exchange transaction costs.
     Calculates the breakeven cost multiplier where strategy CAGR becomes zero.
+
+    ``daily_returns`` are assumed gross by default. For a portfolio equity curve
+    produced by VectorBT with fees and slippage already applied, set
+    ``returns_include_base_costs=True`` so the 1.0x point is the observed net
+    baseline and only the incremental cost above 1.0x is charged.
     """
     clean_r = daily_returns.dropna().to_numpy(dtype=np.float64)
     n_days = len(clean_r)
@@ -210,9 +216,12 @@ def evaluate_friction_sensitivity(
 
     for mult in multipliers:
         cost_rate = base_cost_per_trade * mult
-        daily_drag = daily_turnover * cost_rate
-
-        net_r = clean_r - daily_drag
+        if returns_include_base_costs:
+            daily_drag = daily_turnover * base_cost_per_trade * (mult - 1.0)
+            net_r = clean_r - daily_drag
+        else:
+            daily_drag = daily_turnover * cost_rate
+            net_r = clean_r - daily_drag
         cum_eq = np.cumprod(1.0 + net_r)
         total_ret = float(cum_eq[-1] - 1.0)
         cagr = float((1.0 + total_ret) ** (1.0 / years) - 1.0) if total_ret > -1.0 else -1.0
@@ -256,6 +265,7 @@ def evaluate_friction_sensitivity(
     return {
         "base_cost_bps": float(base_cost_per_trade * 10000.0),
         "annual_turnover": float(annual_turnover),
+        "returns_include_base_costs": bool(returns_include_base_costs),
         "breakeven_multiplier": None if breakeven_mult is None else float(breakeven_mult),
         "breakeven_cost_bps": (
             None if breakeven_mult is None else float(breakeven_mult * base_cost_per_trade * 10000.0)

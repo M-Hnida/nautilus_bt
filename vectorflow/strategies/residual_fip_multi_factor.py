@@ -576,6 +576,7 @@ def create_portfolio(
             fee_rate=fee_rate,
             slippage_rate=slippage_rate,
             execution_lag_days=int(params.get("execution_lag_bars", 1)),
+            signal_weights=unit_allocations,
         )
 
     return portfolio
