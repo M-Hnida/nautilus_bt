@@ -9,7 +9,6 @@ import pytest
 from vectorflow.strategies.daily_multi_factor import (
     apply_tolerance_band,
     compute_composite_scores,
-    compute_target_allocations,
     create_portfolio,
     cross_sectional_zscore,
 )

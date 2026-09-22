@@ -25,9 +25,10 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-import json
 import logging
 from pathlib import Path
+from typing import List, Optional
+
 import pandas as pd
 from rich import box
 from rich.console import Console

@@ -2,7 +2,7 @@
 """
 Propr Classic 1-Step: Cushion-Proportional (CPPI) Gear vs Constant Gear
 =======================================================================
-The constant-gear calibration (scripts/run_propr_calibration.py) found
+The constant-gear calibration (scripts/research/run_propr_calibration.py) found
 P(pass) 97.9% at g = 0.190 with a 12.9-month median, and showed that pushing
 a CONSTANT gear to ~0.45 cuts the median to ~4 months but costs 30% ruin.
 This script tests the alternative that exploits the actual rule structure:
@@ -56,7 +56,6 @@ from vectorflow.core.data_loader import load_universe as _load_universe
 from vectorflow.core.paths import get_artifact_path
 from vectorflow.core.reporting import artefacts_enabled, setup_logger
 from vectorflow.validation.intraday_brackets import (
-    ANNUAL_DAYS,
     bootstrap_barrier_outcomes,
     bootstrap_day_paths,
     build_hourly_ohlc,
@@ -68,7 +67,7 @@ from vectorflow.validation.intraday_brackets import (
 log = logging.getLogger("ProprCppi")
 
 # =====================================================================
-# Constants (identical to scripts/run_propr_calibration.py)
+# Constants (identical to scripts/research/run_propr_calibration.py)
 # =====================================================================
 DEFAULT_SYMBOLS: List[str] = [
     "BTCUSDT", "ETHUSDT", "SOLUSDT", "DOGEUSDT", "AVAXUSDT",

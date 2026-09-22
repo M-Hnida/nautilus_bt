@@ -6,7 +6,7 @@ Goal: lift the composite Sharpe of the trading book toward the ~2.5 that a
 30% CAGR needs at prop-barrier-compatible volatility (CAGR ~ S*sigma -
 sigma^2/2 -> S ~ 2.5 at sigma ~ 12.3%), by adding ORTHOGONAL return streams
 (STRATEGY breadth). Asset breadth was already tested and REJECTED
-(scripts/run_propr_breadth.py: 26 assets lowered Sharpe 1.831 -> 1.623 and
+(scripts/research/run_propr_breadth.py: 26 assets lowered Sharpe 1.831 -> 1.623 and
 worsened the worst unit day). Strategy breadth is a different mechanism:
 sleeves built on different return drivers (carry, reversal, forced-flow
 mean reversion) can decorrelate even on the same 10 assets.
@@ -225,7 +225,7 @@ def sleeve_returns(
 # =====================================================================
 # Gate primitives inlined verbatim from the deleted strategy module
 # vectorflow/strategies/liquidation_flush.py (audit Sharpe 0.37 < 0.8
-# deletion rule, scripts/run_strategy_sharpe_audit.py, 2026-09-09).
+# deletion rule, scripts/research/run_strategy_sharpe_audit.py, 2026-09-09).
 @dataclass
 class LiquidationFlushParameters:
     """Gate configuration for the liquidation-flush mean-reversion engine."""
@@ -502,7 +502,7 @@ def main() -> None:
     book_daily = pd.Series(simulation.unit_daily_paths, index=simulation.day_index)
     print(f"  universe: {len(symbols)} perps   hourly bars: {len(hour_index):,}   days: {len(book_daily):,}")
     print(f"  window: {book_daily.index[0].date()} -> {book_daily.index[-1].date()}")
-    print(f"  cost model: 4 bp taker + 1 bp slippage per traded notional, causal .shift(1) everywhere")
+    print("  cost model: 4 bp taker + 1 bp slippage per traded notional, causal .shift(1) everywhere")
     print(f"  funding accounting: daily funding = hourly column sum / {FUNDING_FFILL_FACTOR:.0f} "
           f"(CSV repeats the raw 8h rate on every hourly row)")
 
@@ -680,7 +680,7 @@ def main() -> None:
         print(f"  30% CAGR at the winning Sharpe needs {v:.1%} annualized vol "
               f"({v / max(metrics['book']['annualized_volatility'], 1e-9):.1f}x the book's realized vol)")
     else:
-        print(f"  30% CAGR is unreachable at the winning Sharpe (S^2 <= 2 x 30%)")
+        print("  30% CAGR is unreachable at the winning Sharpe (S^2 <= 2 x 30%)")
     report["verdict"] = {
         "required_sleeve_sharpe": required,
         "winner": winner["label"],

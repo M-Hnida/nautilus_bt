@@ -3,19 +3,13 @@
 Unit tests for the Ablation & Feature Sensitivity Engine (backtest/ablation.py)
 """
 
-from pathlib import Path
-import numpy as np
-import pandas as pd
-import pytest
-import vectorbt as vbt
 
-from backtest.ablation import (
+from vectorflow.backtest.ablation import (
     AblationEngine,
     AblationReport,
     AblationResult,
-    SensitivityReport,
 )
-from backtest.runner import BacktestResult, BacktestRunner
+from vectorflow.backtest.runner import BacktestRunner
 
 
 def test_ablation_result_dataclass():
@@ -80,7 +74,7 @@ def test_ablation_report_markdown_and_dataframe():
 
     df = report.to_dataframe()
     assert len(df) == 2
-    assert "Δ Sharpe" in df.columns
+    assert "Delta Sharpe" in df.columns
     assert "Classification" in df.columns
 
     md = report.to_markdown()

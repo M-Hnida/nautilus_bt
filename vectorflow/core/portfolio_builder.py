@@ -14,17 +14,10 @@ from vectorflow.strategies import STRATEGIES
 
 StrategyPortfolioFunction = Callable[[Any, Optional[Dict[str, Any]]], vbt.Portfolio]
 
-STRATEGY_REGISTRY: Dict[str, StrategyPortfolioFunction] = dict(STRATEGIES)
-
-
-def register_strategy(name: str, strategy_function: StrategyPortfolioFunction) -> None:
-    """Register a strategy portfolio creation function explicitly in the registry."""
-    STRATEGY_REGISTRY[name] = strategy_function
-
 
 def get_available_strategies() -> List[str]:
     """Get sorted list of available registered strategy names."""
-    return sorted(list(STRATEGY_REGISTRY.keys()))
+    return sorted(list(STRATEGIES.keys()))
 
 
 def get_default_parameters(strategy_name: str) -> Dict[str, Any]:
@@ -94,13 +87,13 @@ def create_portfolio(
     Raises:
         ValueError: If strategy_name is not in the registry
     """
-    if strategy_name not in STRATEGY_REGISTRY:
+    if strategy_name not in STRATEGIES:
         available_names = ", ".join(get_available_strategies())
         raise ValueError(
             f"Unknown strategy '{strategy_name}'. Available strategies: [{available_names}]"
         )
 
-    portfolio_function = STRATEGY_REGISTRY[strategy_name]
+    portfolio_function = STRATEGIES[strategy_name]
 
     if parameters is None:
         parameters = get_default_parameters(strategy_name)

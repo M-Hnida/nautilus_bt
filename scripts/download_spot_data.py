@@ -2,7 +2,7 @@
 """
 Download 3-Year 1h Binance SPOT klines for the 10-asset perp universe.
 
-Needed by scripts/run_basis_sleeve.py: the random-maturity perp-spot basis
+Needed by scripts/research/run_basis_sleeve.py: the random-maturity perp-spot basis
 trade (arXiv 2212.06888, He/Manela/Ross/von Wachter) requires spot prices
 to compute the hourly perp-spot deviation. The repo currently only ships
 futures data.

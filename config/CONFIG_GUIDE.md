@@ -1,148 +1,62 @@
-# Configuration Guide
+# Strategy Configuration Guide
 
-## Quick Start
+Every strategy in VectorFlow and Hyperbot is configured via a YAML file in `config/` matching the strategy name (e.g. `config/residual_fip_multi_factor.yaml`).
 
-Every strategy needs a YAML config file in `config/` matching the strategy name.
+---
 
-### Minimal Config Example
+## Canonical Configuration Schema
 
 ```yaml
 # config/my_strategy.yaml
+strategy: "my_strategy"
+description: "Quantitative cross-sectional alpha strategy."
 
-# Strategy parameters (required)
-parameters:
-  rsi_period: 14
-  oversold: 30
-  overbought: 70
-  primary_timeframe: "1H"
-
-# Data source (pick ONE)
-data_source: csv  # Options: csv, ccxt, freqtrade
-
-# CSV data files (if using csv)
+# CSV data files (relative to data/ directory or workspace root)
 csv_path:
-  - "data/BTCUSD_1h_2011-2025.csv"
+  - "BTCUSDT_1h_futures_with_funding.csv"
+  - "ETHUSDT_1h_futures_with_funding.csv"
+  - "SOLUSDT_1h_futures_with_funding.csv"
 
-# Optimization grid (optional) - supports two formats:
-# Format 1: List of values
-optimization_grid:
-  rsi_period: [10, 14, 21]
+# Strategy execution and alpha parameters
+parameters:
+  timeframe: "1d"                 # Resampling timeframe: 1h, 4h, 1d
+  initial_cash: 25000.0           # Initial capital in USD
+  fee_rate: 0.00055               # Bybit VIP0 perpetual taker fee (5.5 bps)
+  slippage: 0.00010               # Model slippage (1.0 bps)
+  rebalance_tolerance: 0.05       # Inertia deadband (Carver churn suppression)
   
-# Format 2: Range with start/end/step (recommended)
+  # Risk limits & Prop firm barrier controls
+  static_floor: 23500.0           # Static floor ($23,500 on $25,000 capital)
+  daily_loss_limit: 0.03          # -3.0% SOD daily loss limit
+  cushion_multiplier: 5.0         # Dynamic CPPI cushion multiplier
+  gear_cap: 0.40                  # Maximum gross portfolio exposure
+
+  # Alpha factor lookbacks
+  fast_window: 10
+  slow_window: 30
+
+# Optional hyperparameter grid for optimization sweeps
 optimization_grid:
-  rsi_period:
-    start: 10
-    end: 21
-    step: 3
-  oversold:
-    start: 20
-    end: 35
-    step: 5
-  overbought:
-    start: 65
-    end: 80
-    step: 5
+  fast_window: [5, 10, 15, 20]
+  slow_window: [20, 30, 50, 100]
 ```
 
-## Data Source Options
+---
 
-### Option 1: CSV Files (Simplest)
-```yaml
-data_source: csv
-csv_path:
-  - "data/BTCUSD_1h_2011-2025.csv"
-  - "data/EURUSD_1H_2009-2025.csv"
-```
+## Key Fields & Naming Standards
 
-### Option 2: CCXT Exchange (Live Data)
-```yaml
-data_source: ccxt
-parameters:
-  # ... your strategy params ...
+1. **`strategy`**: The registered strategy name (must match filename without `.yaml`).
+2. **`csv_path`**: List of CSV files in `data/`. Supports single-asset or multi-asset panels.
+3. **`parameters`**:
+   - `timeframe`: Canonical string (`1h`, `4h`, `1d`).
+   - `fee_rate`: Taker fee as a decimal fraction (`0.00055` = 5.5 bps).
+   - `slippage`: Execution slippage as a decimal fraction (`0.00010` = 1.0 bps).
+   - `initial_cash`: Account starting equity (`25000.0`).
+   - `rebalance_tolerance`: Churn suppression deadband (default: `0.05`).
+4. **`optimization_grid`**: Map of parameter names to lists of candidate values.
 
-# CCXT configuration
-ccxt:
-  exchange: binance
-  symbols:
-    - BTC/USDT
-    - ETH/USDT
-  sandbox: false  # true for testnet
-```
+---
 
-### Option 3: Freqtrade Data
-```yaml
-data_source: freqtrade
-freqtrade_data_dir: "/path/to/freqtrade/user_data/data/binance"
-symbols:
-  - BTC_USDT
-  - ETH_USDT
-```
+## Validation
 
-## Common Issues
-
-### Issue: "No data loaded"
-**Fix**: Make sure `data_source` is set and matches your data setup:
-- If using CSV: set `data_source: csv` and provide `csv_path`
-- If using CCXT: set `data_source: ccxt` and configure `ccxt` section
-- If using Freqtrade: set `data_source: freqtrade` and set `freqtrade_data_dir`
-
-### Issue: "Symbol not found"
-**Fix**: Check your symbol format:
-- CSV: Extracted from filename (e.g., `BTCUSD_1h.csv` → `BTCUSD`)
-- CCXT: Use exchange format (e.g., `BTC/USDT`)
-- Freqtrade: Use underscore format (e.g., `BTC_USDT`)
-
-### Issue: "Timeframe mismatch"
-**Fix**: Set `primary_timeframe` in parameters:
-```yaml
-parameters:
-  primary_timeframe: "1H"  # Must match your data
-```
-
-## Full Example
-
-```yaml
-# config/rsi.yaml
-
-# Strategy parameters
-parameters:
-  rsi_period: 14
-  oversold_level: 30
-  overbought_level: 70
-  primary_timeframe: "1H"
-  initial_cash: 10000
-  fee: 0.001
-
-# Data source
-data_source: csv
-csv_path:
-  - "data/BTCUSD_1h_2011-2025.csv"
-
-# Optimization (optional) - using start/end/step format
-optimization_grid:
-  rsi_period:
-    start: 10
-    end: 21
-    step: 3
-  oversold_level:
-    start: 20
-    end: 35
-    step: 5
-  overbought_level:
-    start: 65
-    end: 80
-    step: 5
-
-# Data requirements (optional - auto-detected)
-data_requirements:
-  required_timeframes: ["1H"]
-  required_columns: ["open", "high", "low", "close"]
-```
-
-## Tips
-
-1. **Start simple**: Use CSV data source first, it's the most reliable
-2. **One parameter section**: Put ALL parameters under `parameters:`, not at root level
-3. **Explicit data_source**: Always set `data_source` explicitly, don't rely on auto-detection
-4. **Match timeframes**: Ensure `primary_timeframe` matches your data files
-5. **Test with --quick**: Run `python main.py --quick strategy_name` to test quickly
+All configurations are validated at load time using Pydantic schemas in `vectorflow.utils.config_validator`. Invalid parameter values (e.g. negative capital or fee rates exceeding 5%) will fail closed.

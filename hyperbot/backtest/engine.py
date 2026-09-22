@@ -106,10 +106,10 @@ def load_nautilus_bars(
         for ts, row in df_bars.iterrows():
             o = float(row["open"])
             h = max(float(row["high"]), o)
-            l = min(float(row["low"]), o)
+            lo = min(float(row["low"]), o)
             c = float(row["close"])
             h = max(h, c)
-            l = min(l, c)
+            lo = min(lo, c)
             v = max(float(row["volume"]), 0.0)
 
             ts_ns = int(ts.timestamp() * 1e9)
@@ -118,7 +118,7 @@ def load_nautilus_bars(
                 bar_type=bar_type,
                 open=Price.from_str(f"{o:.4f}"),
                 high=Price.from_str(f"{h:.4f}"),
-                low=Price.from_str(f"{l:.4f}"),
+                low=Price.from_str(f"{lo:.4f}"),
                 close=Price.from_str(f"{c:.4f}"),
                 volume=Quantity.from_str(f"{min(v, 1_000_000.0):.4f}"),
                 ts_event=ts_ns,

@@ -23,6 +23,9 @@ import numpy as np
 import pandas as pd
 import vectorbt as vbt
 
+from vectorflow.core.data_loader import resample_panels
+from vectorflow.core.execution_lag import apply_execution_lag
+from vectorflow.validation.funding_ledger import funding_adjusted_closes
 from vectorflow.core.indicators import (
     apply_inertia_deadband,
     compute_kalman_velocity,
@@ -51,47 +54,15 @@ def extract_aligned_panels(
     data: Union[pd.DataFrame, Dict[str, pd.DataFrame]],
     timeframe: str = DEFAULT_TIMEFRAME,
 ) -> Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
-    """Extract aligned close, high, low, and funding panels resampled to timeframe."""
-    freq_rule = timeframe.upper() if timeframe.lower() == "1d" else timeframe.lower()
+    """Aligned (close, high, low, funding) panels.
 
-    if isinstance(data, dict):
-        closes_dict: Dict[str, pd.Series] = {}
-        highs_dict: Dict[str, pd.Series] = {}
-        lows_dict: Dict[str, pd.Series] = {}
-        fundings_dict: Dict[str, pd.Series] = {}
-
-        for symbol, df in data.items():
-            df_copy = df.copy()
-            if not isinstance(df_copy.index, pd.DatetimeIndex):
-                df_copy.index = pd.to_datetime(df_copy.index, utc=True)
-            elif df_copy.index.tz is None:
-                df_copy.index = df_copy.index.tz_localize("UTC")
-
-            closes_dict[symbol] = df_copy["close"].resample(freq_rule).last()
-            highs_dict[symbol] = df_copy["high"].resample(freq_rule).max() if "high" in df_copy else closes_dict[symbol]
-            lows_dict[symbol] = df_copy["low"].resample(freq_rule).min() if "low" in df_copy else closes_dict[symbol]
-            fundings_dict[symbol] = df_copy["funding"].resample(freq_rule).sum() if "funding" in df_copy else pd.Series(0.0, index=closes_dict[symbol].index)
-
-        closes = pd.DataFrame(closes_dict).dropna()
-        highs = pd.DataFrame(highs_dict).reindex(closes.index).ffill()
-        lows = pd.DataFrame(lows_dict).reindex(closes.index).ffill()
-        fundings = pd.DataFrame(fundings_dict).reindex(closes.index).fillna(0.0)
-        return closes, highs, lows, fundings
-
-    elif isinstance(data, pd.DataFrame):
-        df_copy = data.copy()
-        if not isinstance(df_copy.index, pd.DatetimeIndex):
-            df_copy.index = pd.to_datetime(df_copy.index, utc=True)
-        elif df_copy.index.tz is None:
-            df_copy.index = df_copy.index.tz_localize("UTC")
-
-        c = df_copy[["close"]].resample(freq_rule).last().dropna()
-        h = df_copy[["high"]].resample(freq_rule).max().reindex(c.index) if "high" in df_copy else c
-        l = df_copy[["low"]].resample(freq_rule).min().reindex(c.index) if "low" in df_copy else c
-        f = df_copy[["funding"]].resample(freq_rule).sum().reindex(c.index).fillna(0.0) if "funding" in df_copy else pd.DataFrame(0.0, index=c.index, columns=c.columns)
-        return c, h, l, f
-
-    raise TypeError(f"Unsupported data structure: {type(data)}")
+    Thin adapter over the canonical ``core.data_loader.resample_panels``. Note the funding
+    panel now carries the CLOSE's column names: it used to be named ``funding``, which never
+    matched a ``close`` column, so ``funding_adjusted_closes`` silently charged nothing on
+    this input path.
+    """
+    panels = resample_panels(data, timeframe)
+    return panels["close"], panels["high"], panels["low"], panels["funding"]
 
 
 def create_portfolio(
@@ -192,11 +163,17 @@ def create_portfolio(
     buffered_weights = apply_inertia_deadband(combined_weights, tolerance=rebalance_tolerance)
 
     # 8. Strictly Causal Execution Lag: Decisions at close t fill at bar t+1
-    causal_executed_weights = buffered_weights.shift(1).fillna(0.0)
+    causal_executed_weights = apply_execution_lag(buffered_weights, params)
+
+    # 9. Perpetual funding is a real cost on the DEPLOYED notional, so it is charged
+    #    through the price series handed to the engine: the reported equity is net of
+    #    carry, and shorts receive it automatically. Signals above stay on RAW closes.
+    use_funding = bool(params.get("use_funding", True))
+    execution_closes = funding_adjusted_closes(closes, fundings) if use_funding else closes
 
     # Build VectorBT Portfolio
     portfolio = vbt.Portfolio.from_orders(
-        close=closes,
+        close=execution_closes,
         size=causal_executed_weights,
         size_type="targetpercent",
         fees=fee_rate,

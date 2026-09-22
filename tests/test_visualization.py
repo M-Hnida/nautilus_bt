@@ -5,13 +5,16 @@ Unit tests for connected trade line visualisations and Plotly/Matplotlib plotter
 
 import tempfile
 from pathlib import Path
-import pytest
-import plotly.graph_objects as go
-import vectorbt as vbt
 
-from backtest.runner import BacktestRunner, BacktestResult
+import numpy as np
+import pandas as pd
+import plotly.graph_objects as go
+import pytest
+
+from vectorflow.backtest.runner import BacktestRunner
+from vectorflow.strategies.daily_multi_factor import create_portfolio
 from vectorflow.visualization.indicators import PlotSettings, add_trade_signals
-from vectorflow.visualization.plotters import _plot_single_portfolio, plot_portfolio_with_trades
+from vectorflow.visualization.plotters import _plot_single_portfolio
 
 
 def test_plot_settings_defaults():
@@ -22,22 +25,60 @@ def test_plot_settings_defaults():
     assert settings.sl_color == "#FF4560"
 
 
-def test_add_trade_signals_traces():
-    runner = BacktestRunner("ts_momentum", use_demo_data=True)
-    res = runner.run()
-    pf = res.portfolio
+@pytest.fixture
+def portfolio_with_trades():
+    """Synthetic 3-asset panel run through daily_multi_factor.
+
+    The demo dataset produces zero orders, so trade-marker tests need a book that
+    actually trades instead of the demo run used by the layout tests.
+    """
+    dates = pd.date_range("2024-01-01", periods=100, freq="1D", tz="UTC")
+    np.random.seed(42)
+    data = {}
+    for symbol in ["BTCUSDT", "ETHUSDT", "SOLUSDT"]:
+        rets = np.random.normal(0.001, 0.03, size=len(dates))
+        price = 100.0 * np.exp(np.cumsum(rets))
+        data[symbol] = pd.DataFrame(
+            {
+                "open": price * 0.99,
+                "high": price * 1.02,
+                "low": price * 0.98,
+                "close": price,
+                "volume": np.random.uniform(1000, 5000, size=len(dates)),
+                "funding": np.random.normal(0.0001, 0.0003, size=len(dates)),
+            },
+            index=dates,
+        )
+    params = {
+        "lookback_fast": 5,
+        "lookback_slow": 15,
+        "trend_window": 20,
+        "funding_window": 3,
+        "volume_vol_window": 10,
+        "volatility_window": 20,
+        "btc_regime_window": 30,
+        "rebalance_tolerance": 0.08,
+        "fee_rate": 0.0002,
+        "slippage": 0.0001,
+    }
+    return create_portfolio(data, params)
+
+
+def test_add_trade_signals_traces(portfolio_with_trades):
+    pf = portfolio_with_trades
+    assert pf.trades.count() > 0
 
     fig = go.Figure()
     fig = add_trade_signals(pf, fig)
     trace_names = [t.name for t in fig.data if t.name is not None]
 
-    assert any("Winning Trades" in n for n in trace_names) or any("Losing Trades" in n for n in trace_names)
+    assert any("Winning" in n for n in trace_names) or any("Losing" in n for n in trace_names)
     assert any("Entries" in n for n in trace_names)
     assert any("Exits" in n for n in trace_names)
 
 
 def test_plot_single_portfolio_layout():
-    runner = BacktestRunner("ts_momentum", use_demo_data=True)
+    runner = BacktestRunner("prop_firm_multi_factor", use_demo_data=True)
     res = runner.run()
     pf = res.portfolio
 
@@ -51,7 +92,7 @@ def test_plot_single_portfolio_layout():
 
 
 def test_backtest_result_plot_save():
-    runner = BacktestRunner("ts_momentum", use_demo_data=True)
+    runner = BacktestRunner("prop_firm_multi_factor", use_demo_data=True)
     res = runner.run()
 
     with tempfile.TemporaryDirectory() as tmpdir:

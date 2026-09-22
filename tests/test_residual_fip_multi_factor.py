@@ -12,15 +12,14 @@ import pandas as pd
 import pytest
 import vectorbt as vbt
 
+from vectorflow.core.execution_lag import apply_execution_lag
 from vectorflow.strategies import STRATEGIES
 from vectorflow.strategies.residual_fip_multi_factor import (
-    DEFAULT_CPPI_GEAR_CAP,
     DEFAULT_STATIC_FLOOR,
     compute_correlation_shock_governor,
     compute_frog_in_the_pan_penalty,
     compute_propr_cppi_allocations,
     compute_residual_fip_allocations,
-    compute_residual_fip_scores,
     compute_residual_momentum_rank,
     create_portfolio,
 )
@@ -118,15 +117,21 @@ def test_correlation_shock_governor_behavior():
 
 
 def test_causal_lag_integrity(synthetic_market_data):
-    """Verifies causal execution lag: target weights at bar t are shifted to bar t+1."""
+    """The canonical execution-lag helper must shift allocations by the lag and zero warmup."""
     closes = pd.DataFrame({s: df["close"] for s, df in synthetic_market_data.items()})
     volumes = pd.DataFrame({s: df["volume"] for s, df in synthetic_market_data.items()})
     fundings = pd.DataFrame({s: df["funding"] for s, df in synthetic_market_data.items()})
 
-    unit_allocs = compute_residual_fip_allocations(closes, volumes, fundings)
-    pf = create_portfolio(synthetic_market_data, params={"use_cppi": False, "gross_exposure_scale": 0.30})
+    unit = compute_residual_fip_allocations(closes, volumes, fundings, {})
+    lagged = apply_execution_lag(unit, {"execution_lag_bars": 1})
 
-    # Portfolio must exist and have positive equity
+    # Row 0 cannot have been executed: there is no bar -1 to hold it.
+    assert lagged.iloc[0].abs().sum() == 0.0
+    assert lagged.iloc[1].equals(unit.iloc[0])
+    # Same-bar (lag 0) is an explicit, unrealistic declaration and must not shift.
+    assert apply_execution_lag(unit, {"execution_lag_bars": 0}).equals(unit)
+
+    pf = create_portfolio(synthetic_market_data, params={"use_cppi": False, "gross_exposure_scale": 0.30})
     assert isinstance(pf, vbt.Portfolio)
     assert pf.value().iloc[-1] > 0.0
 

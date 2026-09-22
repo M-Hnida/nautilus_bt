@@ -5,7 +5,6 @@ Fetches klines and funding rates without requiring authentication, with local CS
 """
 
 import time
-from pathlib import Path
 from typing import Optional, Tuple
 import numpy as np
 import pandas as pd

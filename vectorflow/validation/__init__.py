@@ -54,6 +54,28 @@ from vectorflow.validation.intraday_brackets import (
     worst_intraday_day_series,
 )
 
+from vectorflow.validation.signal_diagnostics import (
+    evaluate_signal_monotonicity,
+    run_placebo_test,
+)
+from vectorflow.validation.purged_cv import (
+    PurgedKFold,
+    generate_cpcv_folds,
+    run_cpcv_evaluation,
+)
+from vectorflow.validation.multiple_testing import (
+    compute_deflated_sharpe_ratio,
+    compute_probability_of_backtest_overfitting,
+)
+from vectorflow.validation.regime_robustness import (
+    evaluate_regime_robustness,
+    evaluate_parameter_plateau,
+)
+from vectorflow.validation.execution_sensitivity import (
+    evaluate_execution_delay,
+    evaluate_friction_sensitivity,
+)
+
 __all__ = [
     "compute_q_score",
     "compute_prop_score",
@@ -94,4 +116,16 @@ __all__ = [
     "simulate_bracket_execution",
     "solve_survival_exposure",
     "worst_intraday_day_series",
+    "evaluate_signal_monotonicity",
+    "run_placebo_test",
+    "PurgedKFold",
+    "generate_cpcv_folds",
+    "run_cpcv_evaluation",
+    "compute_deflated_sharpe_ratio",
+    "compute_probability_of_backtest_overfitting",
+    "evaluate_regime_robustness",
+    "evaluate_parameter_plateau",
+    "evaluate_execution_delay",
+    "evaluate_friction_sensitivity",
 ]
+

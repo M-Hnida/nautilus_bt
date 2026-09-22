@@ -76,7 +76,7 @@ def _write_json(payload: dict, name: str) -> Path:
 
 def vectorbt_returns(strategy: str, overrides: Optional[dict] = None) -> Tuple[pd.Series, str]:
     """Daily net returns from the vectorbt path (causal lag/fees from the strategy config)."""
-    from backtest.runner import BacktestRunner
+    from vectorflow.backtest.runner import BacktestRunner
 
     runner = BacktestRunner(strategy, time_range=None)
     result = runner.run(parameters=overrides or {}, evaluate_propr=True)
@@ -144,7 +144,7 @@ def analyse_engine(strategy: str, engine: str, sims: int, horizon: int, seed: in
 
 def run_walkforward_study(strategy: str, train_days: int, test_days: int, seed: int) -> dict:
     print(f"\n=== {strategy} | walk-forward factor selection ===")
-    from backtest.runner import BacktestRunner
+    from vectorflow.backtest.runner import BacktestRunner
     from vectorflow.strategies import get_strategy
 
     runner = BacktestRunner(strategy, time_range=None)

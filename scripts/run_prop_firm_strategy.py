@@ -20,7 +20,7 @@ Note: stop-loss / trailing take-profit brackets are not modeled on daily bars;
 intraday bracket behavior is simulated by vectorflow.validation.intraday_brackets,
 and the full Propr barrier calibration (both equity limits on the hourly path,
 block-bootstrap P(pass)/P(ruin) frontier) lives in
-scripts/run_propr_calibration.py. The daily-bar report below CANNOT see
+scripts/research/run_propr_calibration.py. The daily-bar report below CANNOT see
 intraday equity touches, so its daily-loss check is a close-to-close proxy.
 
 The rebalance tolerance is now read from the config (the calibrated intraday
@@ -29,7 +29,6 @@ config/prop_firm_multi_factor.yaml's 5%.
 """
 
 import argparse
-from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
 import pandas as pd
@@ -37,14 +36,15 @@ import vectorbt as vbt
 
 from vectorflow.core.config_manager import load_strategy_config
 from vectorflow.core.data_loader import load_universe as _load_universe
+from vectorflow.strategies.daily_multi_factor import DEFAULT_EXECUTION_LAG_BARS  # noqa: F401  (re-export)
+from vectorflow.core.execution_lag import apply_execution_lag
 from vectorflow.strategies.daily_multi_factor import (
-    DEFAULT_EXECUTION_LAG_BARS,
     extract_resampled_series,
     compute_composite_scores,
     compute_target_allocations,
     apply_tolerance_band,
 )
-from vectorflow.strategies.prop_firm_multi_factor import evaluate_prop_firm_compliance
+from vectorflow.strategies.prop_firm_multi_factor import create_portfolio, evaluate_prop_firm_compliance
 
 # =====================================================================
 # Top-Level Constants & Prop Firm Risk Parameters
@@ -108,67 +108,11 @@ def run_prop_firm_simulation(
     """Execute backtest and evaluate prop firm performance metrics."""
     data_dict = load_universe_data(DEFAULT_SYMBOLS)
     config = load_strategy_config(config_name)
-    params = config.get("parameters", {})
+    params = dict(config.get("parameters", {}))
+    params["gross_exposure_scale"] = gross_scale
+    params["initial_cash"] = account_capital
 
-    closes, volumes, fundings = extract_resampled_series(data_dict, timeframe="1D")
-
-    # 1. Compute multi-factor scores with Bayesian Shrunk IC
-    composite_scores = compute_composite_scores(
-        closes=closes,
-        volumes=volumes,
-        fundings=fundings,
-        lookback_fast=params.get("lookback_fast", 3),
-        lookback_slow=params.get("lookback_slow", 14),
-        trend_window=params.get("trend_window", 30),
-        funding_window=params.get("funding_window", 3),
-        volume_vol_window=params.get("volume_vol_window", 14),
-        use_dynamic_ic=params.get("use_dynamic_ic", True),
-        ic_lookback_days=params.get("ic_lookback_days", 30),
-    )
-
-    # 2. Determine target allocations via Sortino Risk Parity & Dispersion Scaling
-    raw_allocations = compute_target_allocations(
-        closes=closes,
-        composite_scores=composite_scores,
-        top_assets_count=params.get("top_assets_count", 3),
-        volatility_window=params.get("volatility_window", 20),
-        btc_regime_window=params.get("btc_regime_window", 50),
-        bars_per_day=1,
-        use_confidence_gate=params.get("use_confidence_gate", True),
-        min_confidence=params.get("min_confidence", 0.15),
-        use_entropy_filter=params.get("use_entropy_filter", False),
-        allocation_method=params.get("allocation_method", "sortino_risk_parity"),
-        use_asset_trend_gate=params.get("use_asset_trend_gate", True),
-        asset_trend_window=params.get("asset_trend_window", 20),
-        use_dispersion_scaling=params.get("use_dispersion_scaling", True),
-        dispersion_window=params.get("dispersion_window", 30),
-        dispersion_multiplier=params.get("dispersion_multiplier", 0.25),
-        target_vol=params.get("target_vol", 0.15),
-        max_asset_weight=params.get("max_asset_weight", 0.30),
-    )
-
-    # 3. Apply tolerance band to avoid friction (config is the single source
-    #    of truth -- the calibrated intraday pipeline uses the same value)
-    tolerance = float(params.get("rebalance_tolerance", REBALANCE_TOLERANCE_BAND))
-    buffered_allocations = apply_tolerance_band(raw_allocations, tolerance_band=tolerance)
-
-    # 4. Scale allocations for prop firm risk budget
-    scaled_allocations = buffered_allocations * gross_scale
-
-    # 5. Causal execution lag: targets from day t's close fill at day t+1's close
-    executed_allocations = scaled_allocations.shift(DEFAULT_EXECUTION_LAG_BARS).fillna(0.0)
-
-    # 6. Build portfolio
-    portfolio = vbt.Portfolio.from_orders(
-        close=closes,
-        size=executed_allocations,
-        size_type="targetpercent",
-        fees=BYBIT_TAKER_FEE,
-        slippage=ESTIMATED_SLIPPAGE,
-        freq="1D",
-        init_cash=account_capital,
-        cash_sharing=True,
-    )
+    portfolio = create_portfolio(data_dict, params=params)
 
     # 7. Extract daily returns
     daily_values = portfolio.value()
@@ -255,8 +199,8 @@ def print_prop_firm_report(
     day_status = "PASS (SAFE)" if day_safe else "FAIL (BREACH)"
     print(f"  2. Worst Single Day:       {metrics['worst_single_day']:>8.2%}  (Limit:  -{day_limit:.1%}) -> {day_status}")
     print(f"     Safety Buffer:          {day_limit - worst_day:>8.2%} remaining before circuit breach")
-    print(f"     (close-to-close proxy only: the equity-based intraday touch is audited")
-    print(f"      by scripts/run_propr_calibration.py on the hourly path)")
+    print("     (close-to-close proxy only: the equity-based intraday touch is audited")
+    print("      by scripts/research/run_propr_calibration.py on the hourly path)")
 
     # 3. Consistency Rule (only when the rule set has one)
     consistency_limit = ruleset["consistency_limit"]
@@ -267,7 +211,7 @@ def print_prop_firm_report(
         print(f"  3. Best Single Day Gain:   {metrics['best_single_day']:>8.2%}")
         print(f"     Consistency Share:      {consistency_pct:>8.1f}%  (Limit: < {consistency_limit:.0%}) -> {cons_status}")
     else:
-        print(f"  3. Consistency Rule:        NONE (not enforced by this rule set)")
+        print("  3. Consistency Rule:        NONE (not enforced by this rule set)")
 
     # 4. Stop-Loss Requirement
     print("  4. Stop-Loss Brackets:      NOT MODELED on daily bars (see validation.intraday_brackets)")

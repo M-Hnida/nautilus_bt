@@ -23,10 +23,9 @@ import numpy as np
 import pandas as pd
 import vectorbt as vbt
 
+from vectorflow.core.execution_lag import apply_execution_lag
 from vectorflow.strategies.daily_multi_factor import (
     DEFAULT_CRISIS_PROBABILITY_THRESHOLD,
-    DEFAULT_EXECUTION_LAG_BARS,
-    DEFAULT_MAX_ASSET_WEIGHT,
     DEFAULT_SLIGHT_FEE,
     DEFAULT_SLIGHT_SLIPPAGE,
     DEFAULT_TARGET_VOL,
@@ -35,7 +34,9 @@ from vectorflow.strategies.daily_multi_factor import (
     compute_target_allocations,
     apply_tolerance_band,
 )
-from vectorflow.validation.funding_ledger import compute_funding_pnl
+from vectorflow.core.cppi import compute_cppi_gear
+from vectorflow.core.indicators import apply_inertia_deadband
+from vectorflow.validation.funding_ledger import funding_adjusted_closes
 
 # =====================================================================
 # Top-Level Constants & Prop Firm Risk Parameters
@@ -65,7 +66,6 @@ def create_portfolio(
     params: Optional[Dict[str, Any]] = None,
     use_intraday_barriers: bool = False,
     hourly_data: Optional[Dict[str, pd.DataFrame]] = None,
-    use_funding: bool = False,
     **kwargs: Any,
 ) -> vbt.Portfolio:
     """
@@ -156,8 +156,14 @@ def create_portfolio(
         
         running_equity = initial_cash
         for t in range(n_bars):
-            cushion = max(running_equity - static_floor, 0.0)
-            gear = min(cushion_multiplier * (cushion / max(running_equity, 1e-12)), gear_cap)
+            gear = compute_cppi_gear(
+                current_equity=running_equity,
+                static_floor=static_floor,
+                cushion_multiplier=cushion_multiplier,
+                gear_cap=gear_cap,
+                params=params,
+                closes=closes.iloc[: t + 1],
+            )
             dynamic_gears[t] = gear
             
             # Unit return on bar t from buffered allocations decided at t-1
@@ -171,12 +177,25 @@ def create_portfolio(
         scaled_allocations = buffered_allocations * gross_exposure_scale
 
     # 5. Causal execution lag: signals use bar t's close, so they fill at bar t+1
-    execution_lag_bars = int(params.get("execution_lag_bars", DEFAULT_EXECUTION_LAG_BARS))
-    executed_allocations = scaled_allocations.shift(execution_lag_bars).fillna(0.0)
+    executed_allocations = apply_execution_lag(scaled_allocations, params)
 
-    # 6. Build portfolio (daily bars; intraday touches live in the bracket sim)
+    use_nan_deadband = bool(params.get("use_nan_deadband", False))
+    if use_nan_deadband:
+        executed_allocations = apply_inertia_deadband(
+            executed_allocations,
+            tolerance=rebalance_tolerance,
+            mask_inactive=True,
+        )
+
+    # 6. Perpetual funding is a real cost on the DEPLOYED notional, so it is charged
+    #    through the price series handed to the engine: the reported equity is net of
+    #    carry, and shorts receive it automatically. Signals above stay on RAW closes.
+    use_funding = bool(params.get("use_funding", True))
+    execution_closes = funding_adjusted_closes(closes, fundings) if use_funding else closes
+
+    # 7. Build portfolio (daily bars; intraday touches live in the bracket sim)
     portfolio = vbt.Portfolio.from_orders(
-        close=closes,
+        close=execution_closes,
         size=executed_allocations,
         size_type="targetpercent",
         fees=fee_rate,
@@ -187,16 +206,6 @@ def create_portfolio(
         **kwargs,
     )
 
-    # 7. Optional funding ledger: daily funding P&L in equity-fraction units.
-    if use_funding:
-        try:
-            funding_pnl_series, _ = compute_funding_pnl(buffered_allocations, fundings)
-            portfolio._funding_pnl = funding_pnl_series  # type: ignore[attr-defined]
-        except (ValueError, KeyError, TypeError):
-            portfolio._funding_pnl = None  # type: ignore[attr-defined]
-    else:
-        portfolio._funding_pnl = None  # type: ignore[attr-defined]
-
     # 8. Optional intraday barrier enforcement on the hourly path.
     portfolio._bracket_simulation = None  # type: ignore[attr-defined]
     portfolio._barrier_verdict = None  # type: ignore[attr-defined]
@@ -206,13 +215,25 @@ def create_portfolio(
 
         ohlc, symbols, hour_index = _brackets.build_hourly_ohlc(hourly_data)
         signal_weights = _brackets.build_signal_weights(hourly_data, params)
+        # Bracket protection is a *config decision*, not a code default: the committed configs
+        # document whether intraday stop-loss / trailing take-profit are ON or OFF and why, and a
+        # hardcoded value here silently overrode that. An explicit `null` in the config means
+        # "no bracket", while an absent key keeps the historical default.
+        bracket_stop_loss = params.get("bracket_stop_loss_pct", _brackets.DEFAULT_STOP_LOSS_PCT)
+        bracket_trailing = params.get(
+            "bracket_trailing_take_profit_pct", _brackets.DEFAULT_TRAILING_TAKE_PROFIT_PCT
+        )
+        bracket_cascade = params.get(
+            "bracket_cascade_range_threshold", _brackets.DEFAULT_CASCADE_RANGE_THRESHOLD
+        )
         simulation = _brackets.simulate_bracket_execution(
             ohlc,
             symbols,
             hour_index,
             signal_weights,
-            stop_loss_pct=_brackets.DEFAULT_STOP_LOSS_PCT,
-            trailing_take_profit_pct=_brackets.DEFAULT_TRAILING_TAKE_PROFIT_PCT,
+            stop_loss_pct=bracket_stop_loss,
+            trailing_take_profit_pct=bracket_trailing,
+            cascade_range_threshold=bracket_cascade,
             fee_rate=fee_rate,
             slippage=slippage_rate,
             execution_lag_days=1,
@@ -226,20 +247,42 @@ def create_portfolio(
         gear_cap = float(
             cppi_config.get("gear_cap", 0.40) if cppi_config else params.get("gear_cap", 0.40)
         )
+        barrier_kwargs = {
+            "cushion_multiplier": cushion_multiplier,
+            "gear_cap": gear_cap,
+            "target_profit_pct": 0.10,
+            "barrier_drawdown_pct": 0.06,
+            "is_static_drawdown": True,
+            "horizon_days": simulation.n_days,
+            "daily_loss_limit_pct": 0.03,
+        }
+        # Two distinct verdicts that must not be conflated (AGENTS.md Rule 4):
+        #  * realized  -- first-passage along the single historical day sequence (deterministic);
+        #  * bootstrap -- stationary block bootstrap (Politis & Romano 1994; Politis & White 2004
+        #    automatic block length) over resampled day sequences. Only this one supports a
+        #    probability statement, and only this one may be labelled a bootstrap.
         realized_paths = np.arange(simulation.n_days, dtype=np.int64)[None, :]
-        verdict = _brackets.dynamic_gear_barrier_outcomes(
+        realized_verdict = _brackets.dynamic_gear_barrier_outcomes(
             simulation,
             realized_paths,
-            cushion_multiplier=cushion_multiplier,
-            gear_cap=gear_cap,
-            target_profit_pct=0.10,
-            barrier_drawdown_pct=0.06,
-            is_static_drawdown=True,
-            horizon_days=simulation.n_days,
-            daily_loss_limit_pct=0.03,
+            **barrier_kwargs,
         )
+        n_simulations = int(params.get("bootstrap_simulations", 2000))
+        day_paths, block_length = _brackets.bootstrap_day_paths(
+            simulation,
+            n_simulations=n_simulations,
+            seed=params.get("bootstrap_seed", 42),
+        )
+        verdict = _brackets.dynamic_gear_barrier_outcomes(
+            simulation,
+            day_paths,
+            **barrier_kwargs,
+        )
+        verdict["n_simulations"] = n_simulations
+        verdict["block_length_days"] = float(block_length)
         portfolio._bracket_simulation = simulation  # type: ignore[attr-defined]
         portfolio._barrier_verdict = verdict  # type: ignore[attr-defined]
+        portfolio._barrier_verdict_realized = realized_verdict  # type: ignore[attr-defined]
 
     return portfolio
 
@@ -314,7 +357,6 @@ def evaluate_prop_firm_compliance(
     else:
         max_dd = portfolio.max_drawdown()
         worst_day = daily_returns.min()
-    best_day = daily_returns.max()
 
     target_profit = capital * target_profit_rate
 
@@ -424,27 +466,15 @@ def compute_propr_cppi_allocations(
         max_asset_weight=float(params.get("max_asset_weight", DEFAULT_PROP_MAX_ASSET_WEIGHT)),
     )
 
-    cushion = max(current_equity - static_floor, 0.0)
-    cushion_ratio = cushion / max(current_equity, 1e-12)
-
-    effective_cap = gear_cap
-    if bool(params.get("use_cushion_ratchet", False)):
-        max_ratchet_gear = float(params.get("max_ratchet_gear", 0.44))
-        ratchet_factor = float(np.clip(1.0 + (cushion_ratio - 0.06) * 7.5, 1.0, max_ratchet_gear / max(gear_cap, 1e-6)))
-        effective_cap = gear_cap * ratchet_factor
-
-    if bool(params.get("use_vol_haircut", False)):
-        vol_threshold = float(params.get("vol_haircut_threshold", 0.010))
-        vol_window = int(params.get("vol_haircut_window", 14))
-        if len(closes) >= vol_window + 1:
-            recent_closes = closes.iloc[-(vol_window + 1):]
-            daily_returns = recent_closes.pct_change().dropna()
-            recent_vol = float(daily_returns.mean(axis=1).std())
-            if recent_vol > vol_threshold:
-                vol_haircut = min(1.0, vol_threshold / max(recent_vol, 1e-6))
-                effective_cap *= vol_haircut
-
-    gear = min(cushion_multiplier * cushion_ratio, effective_cap)
+    # Canonical CPPI gear (vectorflow.core.cppi) -- overlays driven by `params`.
+    gear = compute_cppi_gear(
+        current_equity=current_equity,
+        static_floor=static_floor,
+        cushion_multiplier=cushion_multiplier,
+        gear_cap=gear_cap,
+        params=params,
+        closes=closes,
+    )
 
     latest_weights = raw_allocations.iloc[-1].to_dict()
     scaled_weights = {sym: float(w * gear) for sym, w in latest_weights.items()}

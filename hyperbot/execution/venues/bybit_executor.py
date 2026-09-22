@@ -22,12 +22,11 @@ scheduler/loop is added here by design (YAGNI -- orchestration owns looping).
 
 import logging
 import os
-import time
 from typing import Any, Dict, List, Optional, Tuple
 import ccxt
-import numpy as np
 import pandas as pd
 
+from vectorflow.core.cppi import compute_cppi_gear
 from vectorflow.strategies.prop_firm_multi_factor import (
     compute_propr_cppi_allocations,
     DEFAULT_PROP_TOP_ASSETS_COUNT,
@@ -383,13 +382,18 @@ def run_deployment_check() -> None:
     executor = BybitPropExecutor(dry_run=True)
     equity, pnl_pct = executor.check_and_update_session_baseline()
     cushion = max(equity - executor.static_floor, 0.0)
-    current_gear = min(executor.cushion_multiplier * (cushion / max(equity, 1e-12)), executor.gear_cap)
+    current_gear = compute_cppi_gear(
+        current_equity=equity,
+        static_floor=executor.static_floor,
+        cushion_multiplier=executor.cushion_multiplier,
+        gear_cap=executor.gear_cap,
+    )
 
     print("=" * 70)
     print("           BYBIT V5 PROP FIRM EXECUTION ENGINE STATUS           ")
     print("=" * 70)
-    print(f"  Account Mode:             DRY-RUN (Safe Simulation)")
-    print(f"  Target Challenge:         Propr Classic 1-Step ($25,000)")
+    print("  Account Mode:             DRY-RUN (Safe Simulation)")
+    print("  Target Challenge:         Propr Classic 1-Step ($25,000)")
     print(f"  Current Equity:           ${equity:,.2f}")
     print(f"  Static Drawdown Floor:    ${executor.static_floor:,.2f} (-6.0%)")
     print(f"  Current Cushion:          ${cushion:,.2f} ({cushion/equity*100:.1f}%)")

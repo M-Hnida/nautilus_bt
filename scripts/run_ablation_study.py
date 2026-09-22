@@ -20,7 +20,6 @@ Out-Of-Sample (OOS: 2025-09-07 to 2026-09-07) Evaluation.
 from typing import Dict, Tuple
 import numpy as np
 import pandas as pd
-from scipy import stats
 import vectorbt as vbt
 from vectorflow.core.data_loader import load_universe as _load_universe
 from vectorflow.core.indicators import cross_sectional_zscore

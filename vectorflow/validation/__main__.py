@@ -14,13 +14,12 @@ Performs:
 from __future__ import annotations
 import argparse
 import sys
-from typing import Any, Dict, List, Optional
+from typing import Dict, List, Optional
 import pandas as pd
-import vectorbt as vbt
 
 from vectorflow.core.binance_client import build_hourly_frame, make_synthetic_data
 from vectorflow.core.config_manager import load_strategy_config
-from vectorflow.core.paths import DATA_DIRECTORY, get_data_path
+from vectorflow.core.paths import get_data_path
 from vectorflow.core.portfolio_builder import (
     create_portfolio,
     get_available_strategies,
@@ -226,7 +225,7 @@ def main():
     d_dist = mc_results["drawdown_distribution"]
     c_dist = mc_results["cagr_distribution"]
 
-    print(f"   - Resampling Method:    Stationary Block Bootstrap (Politis & Romano, 1994)")
+    print("   - Resampling Method:    Stationary Block Bootstrap (Politis & Romano, 1994)")
     print(f"   - Optimal Block Length: {mc_results['mean_block_length_days']:.2f} days (Politis & White, 2004)")
     print(f"   - Median Sharpe Ratio:  {s_dist['median']:.2f} (90% CI: [{s_dist['percentile_5']:.2f}, {s_dist['percentile_95']:.2f}])")
     print(f"   - Median CAGR:          {c_dist['median']*100:.1f}% (90% CI: [{c_dist['percentile_5']*100:.1f}%, {c_dist['percentile_95']*100:.1f}%])")
@@ -238,7 +237,8 @@ def main():
     stress_results = run_stress_test_analysis(daily_returns, market_dump_shock=-0.15, fee_shock_multiplier=2.0)
     flash = stress_results["flash_crash_stress"]
     fric = stress_results["friction_shock"]
-    print(f"   - Flash Crash Shock (-15% Day Dump): MaxDD {flash['max_drawdown_after_shock']*100:.1f}%")
+    print(f"   - Flash Crash Shock (-15% Day Dump): MaxDD {flash['max_drawdown_after_shock']*100:.1f}% (peak-to-trough, midpoint placement)")
+    print(f"   - Barrier Distance:                  {flash['barrier_distance']*100:.1f}% [{flash['barrier_measure']}, worst-case shock day] -> Survived: {flash['survived_prop_barrier']}")
     print(f"   - Friction Shock (2x Taker Fees):    Remains Net Profitable: {fric['remains_profitable']} (CAGR: {fric['shocked_cagr']*100:.1f}%, Sharpe: {fric['shocked_sharpe']:.2f})\n")
 
     # 6. Optional Barrier Evaluation (e.g. for prop firm challenges or custom capital preservation floors)

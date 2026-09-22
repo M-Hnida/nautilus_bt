@@ -119,7 +119,7 @@ class CryptoDownloader:
 
         df.to_csv(filepath)
 
-        print(f"\nDownload Complete!")
+        print("\nDownload Complete!")
         print(f"Symbol: {symbol}")
         print(f"Period: {df.index[0]} to {df.index[-1]}")
         print(f"Total candles: {len(df):,}")

@@ -1037,6 +1037,89 @@ def dynamic_gear_barrier_outcomes(
     }
 
 
+def attach_barrier_diagnostics(
+    portfolio: Any,
+    data: Dict[str, pd.DataFrame],
+    params: Optional[Dict[str, Any]] = None,
+    fee_rate: float = 0.0,
+    slippage_rate: float = 0.0,
+    execution_lag_days: int = 1,
+) -> Dict[str, Any]:
+    """Attach the hourly bracket audit to a portfolio, from config alone.
+
+    Orchestrates this module's primitives so that every strategy which models prop-firm barriers
+    shares ONE implementation instead of copy-pasting the block. Attaches three attributes:
+
+    * ``_bracket_simulation``       -- the hourly bracket simulation;
+    * ``_barrier_verdict_realized`` -- first-passage along the single historical day order
+      (deterministic; its probabilities are 0/1 flags);
+    * ``_barrier_verdict``          -- stationary block bootstrap (Politis & Romano 1994, with the
+      Politis & White 2004 automatic block length) over resampled day orders. Only this one
+      supports a probability statement.
+
+    Every input is read from ``params`` so a config fully determines the audit:
+    ``bracket_stop_loss_pct`` / ``bracket_trailing_take_profit_pct`` /
+    ``bracket_cascade_range_threshold`` (an explicit ``null`` disables a bracket),
+    ``barrier_target_profit_pct``, ``barrier_drawdown_pct``, ``barrier_daily_loss_limit_pct``,
+    ``cushion_multiplier`` / ``gear_cap`` (also honoured under a ``cppi:`` mapping),
+    ``bootstrap_simulations`` and ``bootstrap_seed``.
+    """
+    params = params or {}
+    ohlc, symbols, hour_index = build_hourly_ohlc(data)
+    signal_weights = build_signal_weights(data, params)
+    simulation = simulate_bracket_execution(
+        ohlc,
+        symbols,
+        hour_index,
+        signal_weights,
+        stop_loss_pct=params.get("bracket_stop_loss_pct", DEFAULT_STOP_LOSS_PCT),
+        trailing_take_profit_pct=params.get(
+            "bracket_trailing_take_profit_pct", DEFAULT_TRAILING_TAKE_PROFIT_PCT
+        ),
+        cascade_range_threshold=params.get(
+            "bracket_cascade_range_threshold", DEFAULT_CASCADE_RANGE_THRESHOLD
+        ),
+        fee_rate=fee_rate,
+        slippage=slippage_rate,
+        execution_lag_days=execution_lag_days,
+    )
+
+    cppi_config = params.get("cppi") if isinstance(params.get("cppi"), dict) else None
+
+    def cppi_value(key: str, default: float) -> float:
+        if cppi_config and key in cppi_config:
+            return float(cppi_config[key])
+        return float(params.get(key, default))
+
+    barrier_kwargs: Dict[str, Any] = {
+        "cushion_multiplier": cppi_value("cushion_multiplier", 5.0),
+        "gear_cap": cppi_value("gear_cap", 0.40),
+        "target_profit_pct": float(params.get("barrier_target_profit_pct", 0.10)),
+        "barrier_drawdown_pct": float(params.get("barrier_drawdown_pct", 0.06)),
+        "is_static_drawdown": bool(params.get("barrier_is_static_drawdown", True)),
+        "horizon_days": simulation.n_days,
+        "daily_loss_limit_pct": params.get("barrier_daily_loss_limit_pct", 0.03),
+    }
+
+    realized_paths = np.arange(simulation.n_days, dtype=np.int64)[None, :]
+    realized_verdict = dynamic_gear_barrier_outcomes(simulation, realized_paths, **barrier_kwargs)
+
+    n_simulations = int(params.get("bootstrap_simulations", 2000))
+    day_paths, block_length = bootstrap_day_paths(
+        simulation,
+        n_simulations=n_simulations,
+        seed=params.get("bootstrap_seed", 42),
+    )
+    verdict = dynamic_gear_barrier_outcomes(simulation, day_paths, **barrier_kwargs)
+    verdict["n_simulations"] = n_simulations
+    verdict["block_length_days"] = float(block_length)
+
+    portfolio._bracket_simulation = simulation  # type: ignore[attr-defined]
+    portfolio._barrier_verdict = verdict  # type: ignore[attr-defined]
+    portfolio._barrier_verdict_realized = realized_verdict  # type: ignore[attr-defined]
+    return verdict
+
+
 def analytic_days_to_target(
     simulation: BracketSimulation,
     gross_exposure_scale: float,

@@ -8,14 +8,14 @@ import numpy as np
 import pandas as pd
 import vectorbt as vbt
 
-from backtest import (
+from vectorflow.backtest import (
     BacktestRunner,
     calculate_performance_metrics,
     evaluate_prop_firm_barriers,
     get_strategy,
     list_strategies,
     register_strategy,
-    STRATEGY_REGISTRY,
+    STRATEGIES,
 )
 
 
@@ -24,8 +24,8 @@ def test_strategy_registry_listing():
     strategies = list_strategies()
     assert "residual_fip_multi_factor" in strategies
     assert "daily_multi_factor" in strategies
-    assert "ts_momentum" in strategies
-    assert len(strategies) >= 8
+    assert "adaptive_trend_reversion" in strategies
+    assert len(strategies) >= 4
 
 
 def test_strategy_registry_get_strategy():
@@ -48,7 +48,7 @@ def test_strategy_registry_custom_register():
     retrieved = get_strategy("test_dummy")
     assert retrieved is dummy_strategy
     # Clean up
-    del STRATEGY_REGISTRY["test_dummy"]
+    del STRATEGIES["test_dummy"]
 
 
 def test_backtest_metrics_calculation():
@@ -138,8 +138,47 @@ def test_prop_firm_barrier_evaluation_disqualified_daily_loss():
 
 def test_backtest_runner_demo_execution():
     """Verify BacktestRunner executes end-to-end with demo data."""
-    runner = BacktestRunner(strategy_name="ts_momentum", use_demo_data=True)
+    runner = BacktestRunner(strategy_name="prop_firm_multi_factor", use_demo_data=True)
     res = runner.run()
-    assert res.strategy_name == "ts_momentum"
+    assert res.strategy_name == "prop_firm_multi_factor"
     assert res.portfolio is not None
     assert "sharpe_ratio" in res.metrics
+
+
+def test_registered_configs_execute_their_declared_strategy():
+    """Each registered config declares itself and must resolve to its own strategy."""
+    for name in (
+        "adaptive_trend_reversion",
+        "daily_multi_factor",
+        "prop_firm_multi_factor",
+        "residual_fip_multi_factor",
+    ):
+        runner = BacktestRunner(strategy_name=name, use_demo_data=True)
+        assert runner.strategy_function is get_strategy(name), name
+
+
+def test_config_declared_strategy_is_honoured():
+    """A config file name is a *configuration* identity; `strategy:` decides execution.
+
+    `config/propr_classic_1step.yaml` declares `strategy: prop_firm_multi_factor`, so it must
+    execute that strategy even though no `propr_classic_1step` strategy is registered. Without
+    this rule the config is unrunnable through the canonical CLI and needs a bespoke script.
+    """
+    runner = BacktestRunner(strategy_name="propr_classic_1step", use_demo_data=True)
+    assert runner.strategy_function is get_strategy("prop_firm_multi_factor")
+
+
+def test_unregistered_declared_strategy_fails_closed():
+    """A declared-but-unregistered strategy must error, never silently fall back to the file name.
+
+    A silent fallback could execute a different strategy than the config declares.
+    """
+    from vectorflow.core.paths import CONFIG_DIRECTORY
+
+    config_path = CONFIG_DIRECTORY / "__test_bogus_binding.yaml"
+    config_path.write_text("strategy: no_such_registered_strategy\nparameters: {}\n", encoding="utf-8")
+    try:
+        with pytest.raises(KeyError, match="no_such_registered_strategy"):
+            BacktestRunner(strategy_name="__test_bogus_binding")
+    finally:
+        config_path.unlink()

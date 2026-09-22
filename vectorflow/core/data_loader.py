@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional, Sequence, Union
 import pandas as pd
 
 from vectorflow.core.paths import get_data_path
+from vectorflow.validation.funding_ledger import aggregate_funding_rates
 
 REQUIRED_COLUMNS = ["open", "high", "low", "close"]
 STANDARD_COLUMNS = ["open", "high", "low", "close", "volume"]
@@ -24,6 +25,116 @@ DEFAULT_UNIVERSE: List[str] = [
 
 #: Filename template for the hourly futures series that carries a funding column.
 FUNDING_CSV_TEMPLATE = "{symbol}_1h_futures_with_funding.csv"
+
+
+def resample_panels(
+    data: Union[pd.DataFrame, Dict[str, pd.DataFrame]],
+    timeframe: str = "1D",
+) -> Dict[str, pd.DataFrame]:
+    """Resample a per-asset OHLCV+funding dataset to `timeframe`, aligned on one index.
+
+    Single source of truth for the panel extraction that the strategies used to
+    reimplement. That duplication is where the funding rate was aggregated 8x too high
+    (see ``funding_ledger.aggregate_funding_rates``) -- one copy, one place to get it
+    right.
+
+    Returns ``{"close", "high", "low", "volume", "funding"}``. Every panel shares the
+    close index AND the close's column names, so one panel can never silently fail to
+    align with another (a ``close``/``funding`` name mismatch made funding a no-op on
+    one input path).
+
+    Conventions: close=last, high=max, low=min, volume=sum, funding=one rate per 8h
+    settlement (never a raw hourly row sum). For a dict of per-asset frames, the panels
+    are aligned on the intersection of the closes (``dropna``), high/low are
+    forward-filled and volume/funding zero-filled. A pre-aligned wide close panel has no
+    OHLC or funding data available, so volume defaults to 1.0 and funding to 0.0.
+    """
+    freq_rule = timeframe.upper() if timeframe.lower() == "1d" else timeframe.lower()
+
+    if isinstance(data, dict):
+        opens_d: Dict[str, pd.Series] = {}
+        closes_d: Dict[str, pd.Series] = {}
+        highs_d: Dict[str, pd.Series] = {}
+        lows_d: Dict[str, pd.Series] = {}
+        volumes_d: Dict[str, pd.Series] = {}
+        fundings_d: Dict[str, pd.Series] = {}
+
+        for asset_name, asset_df in data.items():
+            frame = asset_df.copy()
+            if not isinstance(frame.index, pd.DatetimeIndex):
+                frame.index = pd.to_datetime(frame.index, utc=True)
+            elif frame.index.tz is None:
+                frame.index = frame.index.tz_localize("UTC")
+
+            close = frame["close"].resample(freq_rule).last()
+            closes_d[asset_name] = close
+            opens_d[asset_name] = frame["open"].resample(freq_rule).first() if "open" in frame else close.shift(1).fillna(close)
+            highs_d[asset_name] = frame["high"].resample(freq_rule).max() if "high" in frame else close
+            lows_d[asset_name] = frame["low"].resample(freq_rule).min() if "low" in frame else close
+            volumes_d[asset_name] = (
+                frame["volume"].resample(freq_rule).sum() if "volume" in frame else pd.Series(1.0, index=close.index)
+            )
+            fundings_d[asset_name] = (
+                aggregate_funding_rates(frame["funding"], freq_rule) if "funding" in frame else pd.Series(0.0, index=close.index)
+            )
+
+        closes = pd.DataFrame(closes_d).dropna()
+        return {
+            "open": pd.DataFrame(opens_d).reindex(closes.index).ffill(),
+            "close": closes,
+            "high": pd.DataFrame(highs_d).reindex(closes.index).ffill(),
+            "low": pd.DataFrame(lows_d).reindex(closes.index).ffill(),
+            "volume": pd.DataFrame(volumes_d).reindex(closes.index).fillna(0.0),
+            "funding": pd.DataFrame(fundings_d).reindex(closes.index).fillna(0.0),
+        }
+
+    if isinstance(data, pd.DataFrame):
+        if "close" in data.columns:
+            frame = data.copy()
+            if not isinstance(frame.index, pd.DatetimeIndex):
+                frame.index = pd.to_datetime(frame.index, utc=True)
+            elif frame.index.tz is None:
+                frame.index = frame.index.tz_localize("UTC")
+
+            closes = frame[["close"]].resample(freq_rule).last().dropna()
+            column = closes.columns[0]
+            opens = (
+                frame[["open"]].resample(freq_rule).first().reindex(closes.index)
+                if "open" in frame
+                else closes.shift(1).fillna(closes)
+            )
+            highs = frame[["high"]].resample(freq_rule).max().reindex(closes.index) if "high" in frame else closes
+            lows = frame[["low"]].resample(freq_rule).min().reindex(closes.index) if "low" in frame else closes
+            volumes = (
+                frame["volume"].resample(freq_rule).sum().to_frame(column).reindex(closes.index)
+                if "volume" in frame
+                else pd.DataFrame(1.0, index=closes.index, columns=closes.columns)
+            )
+            fundings = (
+                aggregate_funding_rates(frame["funding"], freq_rule).to_frame(column).reindex(closes.index)
+                if "funding" in frame
+                else pd.DataFrame(0.0, index=closes.index, columns=closes.columns)
+            )
+            return {
+                "open": opens,
+                "close": closes,
+                "high": highs,
+                "low": lows,
+                "volume": volumes.fillna(0.0),
+                "funding": fundings.fillna(0.0),
+            }
+
+        closes = data.copy()
+        return {
+            "open": closes.shift(1).fillna(closes),
+            "close": closes,
+            "high": closes,
+            "low": closes,
+            "volume": pd.DataFrame(1.0, index=closes.index, columns=closes.columns),
+            "funding": pd.DataFrame(0.0, index=closes.index, columns=closes.columns),
+        }
+
+    raise TypeError(f"Unsupported data type: {type(data)}. Must be DataFrame or Dict[str, DataFrame].")
 
 
 def load_ohlc_csv(

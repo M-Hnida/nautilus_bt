@@ -9,11 +9,9 @@ Sharpe Ratio, Calmar Ratio, CAGR, Max Drawdown, and Profit Factor.
 
 import argparse
 from itertools import product
-from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List
 import numpy as np
 import pandas as pd
-import vectorbt as vbt
 
 from vectorflow.core.config_manager import load_strategy_config
 from vectorflow.core.data_loader import load_symbol as _load_symbol

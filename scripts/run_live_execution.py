@@ -14,13 +14,10 @@ from __future__ import annotations
 
 import argparse
 import logging
-import os
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, List
 
-import numpy as np
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -31,15 +28,12 @@ from hyperbot.execution.venues.bybit_executor import (
     DEFAULT_CIRCUIT_BREAKER_LOSS,
     DEFAULT_CUSHION_MULTIPLIER,
     DEFAULT_GEAR_CAP,
-    DEFAULT_PROP_CAPITAL,
     DEFAULT_REBALANCE_TOLERANCE,
     DEFAULT_STATIC_FLOOR,
-    DEFAULT_SYMBOLS,
 )
 from vectorflow.strategies.prop_firm_multi_factor import (
     DEFAULT_PROP_MAX_ASSET_WEIGHT,
     DEFAULT_PROP_TOP_ASSETS_COUNT,
-    compute_propr_cppi_allocations,
 )
 
 SYMBOLS_10 = [

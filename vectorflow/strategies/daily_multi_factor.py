@@ -36,8 +36,18 @@ import pandas as pd
 from scipy import stats
 import vectorbt as vbt
 
+from vectorflow.core.execution_lag import (
+    DEFAULT_EXECUTION_LAG_BARS,
+    apply_execution_lag,
+)
+
+# Backwards-compatible re-export: historical call sites import the lag constant from
+# this module (its canonical home is vectorflow.core.execution_lag).
+__all__ = ["DEFAULT_EXECUTION_LAG_BARS", "apply_execution_lag"]
+from vectorflow.core.data_loader import resample_panels
 from vectorflow.core.hrp import compute_hrp_weights
 from vectorflow.core.indicators import cross_sectional_zscore
+from vectorflow.validation.funding_ledger import funding_adjusted_closes
 
 # Strategy constants (specified in calendar days for economic consistency across timeframes)
 DEFAULT_LOOKBACK_FAST_DAYS = 5
@@ -55,10 +65,6 @@ DEFAULT_SLIGHT_SLIPPAGE = 0.0001  # 0.01% (1 bp slippage)
 DEFAULT_INITIAL_CASH = 10000.0
 DEFAULT_ANNUAL_DAYS = 365
 DEFAULT_TIMEFRAME = "1d"
-# vbt.Portfolio.from_orders fills a target at the SAME bar's close. Signals are
-# computed from bar t's close, so executed allocations must lag by one bar:
-# a target decided on bar t fills at bar t+1's close (causal execution).
-DEFAULT_EXECUTION_LAG_BARS = 1
 
 # Advanced quantitative tuning constants
 DEFAULT_IC_LOOKBACK_DAYS = 30
@@ -116,6 +122,38 @@ TIMEFRAME_BARS_PER_DAY = {
 # NaN and zero-variance rows.
 
 
+def fast_spearman_axis1(df1: pd.DataFrame, df2: pd.DataFrame) -> pd.Series:
+    """Vectorized cross-sectional Spearman rank correlation along axis=1."""
+    x = df1.to_numpy(dtype=float)
+    y = df2.to_numpy(dtype=float)
+    valid = np.isfinite(x) & np.isfinite(y)
+    out = np.zeros(len(df1), dtype=float)
+    all_valid_mask = valid.all(axis=1)
+    if all_valid_mask.any():
+        xv = x[all_valid_mask]
+        yv = y[all_valid_mask]
+        rx = stats.rankdata(xv, axis=1)
+        ry = stats.rankdata(yv, axis=1)
+        rx -= rx.mean(axis=1, keepdims=True)
+        ry -= ry.mean(axis=1, keepdims=True)
+        cov = (rx * ry).sum(axis=1)
+        d = np.sqrt((rx**2).sum(axis=1) * (ry**2).sum(axis=1))
+        out[all_valid_mask] = np.divide(cov, d, out=np.zeros_like(cov), where=(d > 0))
+
+    nan_rows = np.where(~all_valid_mask)[0]
+    for i in nan_rows:
+        m = valid[i]
+        if m.sum() >= 2 and np.std(x[i, m]) > 0 and np.std(y[i, m]) > 0:
+            rx = stats.rankdata(x[i, m])
+            ry = stats.rankdata(y[i, m])
+            rx -= rx.mean()
+            ry -= ry.mean()
+            d = np.sqrt(np.sum(rx**2) * np.sum(ry**2))
+            if d > 0:
+                out[i] = np.sum(rx * ry) / d
+    return pd.Series(out, index=df1.index)
+
+
 def compute_rolling_information_coefficient(
     factor_scores: pd.DataFrame,
     closes: pd.DataFrame,
@@ -125,26 +163,13 @@ def compute_rolling_information_coefficient(
     Compute strictly causal rolling Spearman rank Information Coefficient (IC).
     Correlates factor values at t-1 with realized returns at t.
     """
+    if len(factor_scores) < 2 or factor_scores.empty or closes.empty:
+        return pd.Series(0.0, index=factor_scores.index)
+
     realized_returns = closes.pct_change()
-    daily_information_coefficients: List[float] = []
-    timestamps = factor_scores.index
-
-    for index in range(1, len(timestamps)):
-        current_time = timestamps[index]
-        previous_time = timestamps[index - 1]
-
-        factor_values = factor_scores.loc[previous_time].to_numpy()
-        return_values = realized_returns.loc[current_time].to_numpy()
-
-        valid_mask = np.isfinite(factor_values) & np.isfinite(return_values)
-        if np.sum(valid_mask) >= 2 and np.std(factor_values[valid_mask]) > 0 and np.std(return_values[valid_mask]) > 0:
-            correlation, _ = stats.spearmanr(factor_values[valid_mask], return_values[valid_mask])
-            daily_information_coefficients.append(float(correlation) if np.isfinite(correlation) else 0.0)
-        else:
-            daily_information_coefficients.append(0.0)
-
-    ic_series = pd.Series(daily_information_coefficients, index=timestamps[1:])
-    rolling_mean_ic = ic_series.rolling(window).mean().reindex(timestamps).fillna(0.0)
+    raw_ic = fast_spearman_axis1(factor_scores.shift(1), realized_returns)
+    raw_ic_causal = raw_ic.iloc[1:].fillna(0.0)
+    rolling_mean_ic = raw_ic_causal.rolling(window).mean().reindex(factor_scores.index).fillna(0.0)
     return rolling_mean_ic
 
 
@@ -244,65 +269,14 @@ def extract_resampled_series(
     data: Union[Dict[str, pd.DataFrame], pd.DataFrame],
     timeframe: str = DEFAULT_TIMEFRAME,
 ) -> Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """Aligned (close, volume, funding) panels.
+
+    Thin adapter over the canonical ``core.data_loader.resample_panels``; the resampling
+    used to be reimplemented per strategy, which is how the funding rate ended up
+    aggregated 8x too high in four places at once (funding_ledger.aggregate_funding_rates).
     """
-    Extract aligned close, volume, and funding dataframes resampled to target timeframe.
-    Handles dictionary of asset DataFrames or pre-aligned DataFrames.
-    """
-    freq_rule = timeframe.upper() if timeframe.lower() == "1d" else timeframe.lower()
-
-    if isinstance(data, dict):
-        closes_dict: Dict[str, pd.Series] = {}
-        volumes_dict: Dict[str, pd.Series] = {}
-        fundings_dict: Dict[str, pd.Series] = {}
-
-        for asset_name, asset_df in data.items():
-            df_copy = asset_df.copy()
-            if not isinstance(df_copy.index, pd.DatetimeIndex):
-                df_copy.index = pd.to_datetime(df_copy.index, utc=True)
-
-            resampled_close = df_copy["close"].resample(freq_rule).last()
-            resampled_volume = df_copy["volume"].resample(freq_rule).sum() if "volume" in df_copy.columns else pd.Series(1.0, index=resampled_close.index)
-            resampled_funding = df_copy["funding"].resample(freq_rule).sum() if "funding" in df_copy.columns else pd.Series(0.0, index=resampled_close.index)
-
-            closes_dict[asset_name] = resampled_close
-            volumes_dict[asset_name] = resampled_volume
-            fundings_dict[asset_name] = resampled_funding
-
-        closes = pd.DataFrame(closes_dict).dropna()
-        volumes = pd.DataFrame(volumes_dict).reindex(closes.index).fillna(0.0)
-        fundings = pd.DataFrame(fundings_dict).reindex(closes.index).fillna(0.0)
-        return closes, volumes, fundings
-
-    elif isinstance(data, pd.DataFrame):
-        # A frame with a 'close' column is a single OHLC(V) asset -> resample it the
-        # same way as the dict branch. Otherwise the columns are already assets
-        # (a pre-aligned wide close panel) and are used as-is.
-        if "close" in data.columns:
-            frame = data.copy()
-            if not isinstance(frame.index, pd.DatetimeIndex):
-                frame.index = pd.to_datetime(frame.index, utc=True)
-
-            closes = frame[["close"]].resample(freq_rule).last()
-            if "volume" in frame.columns:
-                volumes = frame["volume"].resample(freq_rule).sum().to_frame("close")
-            else:
-                volumes = pd.DataFrame(1.0, index=closes.index, columns=["close"])
-            if "funding" in frame.columns:
-                fundings = frame["funding"].resample(freq_rule).sum().to_frame("close")
-            else:
-                fundings = pd.DataFrame(0.0, index=closes.index, columns=["close"])
-
-            volumes = volumes.reindex(closes.index).fillna(0.0)
-            fundings = fundings.reindex(closes.index).fillna(0.0)
-            return closes, volumes, fundings
-
-        closes = data.copy()
-        volumes = pd.DataFrame(1.0, index=closes.index, columns=closes.columns)
-        fundings = pd.DataFrame(0.0, index=closes.index, columns=closes.columns)
-        return closes, volumes, fundings
-
-    else:
-        raise TypeError(f"Unsupported data type: {type(data)}. Must be DataFrame or Dict[str, DataFrame].")
+    panels = resample_panels(data, timeframe)
+    return panels["close"], panels["volume"], panels["funding"]
 
 
 def rolling_regression_slope(series: pd.Series, window: int) -> pd.Series:
@@ -672,7 +646,7 @@ def compute_target_allocations(
         dispersion_scale = (1.0 + dispersion_multiplier * dispersion_z_score.clip(lower=-1.0, upper=1.0)).fillna(1.0)
         regime_aligned_weights = regime_aligned_weights.mul(dispersion_scale, axis=0).fillna(0.0)
 
-    # 10. Target-vol scaler (ts_momentum.py:87 pattern) + per-asset cap (METHODOLOGY §5.2/§5.4).
+    # 10. Target-vol scaler + per-asset cap (METHODOLOGY §5.2/§5.4).
     # Causal: realized vol uses only past bars; .shift(1) keeps scale known at decision time
     # (execution_lag shift before from_orders still applies downstream).
     vol_scale = (target_vol / realized_volatility.replace(0, np.nan)).shift(1).fillna(1.0)
@@ -864,12 +838,17 @@ def create_portfolio(
 
     # 4. Causal execution lag: a target computed from bar t's close can only be
     #    filled at bar t+1's close (from_orders executes on the signal bar).
-    execution_lag_bars = int(params.get("execution_lag_bars", DEFAULT_EXECUTION_LAG_BARS))
-    executed_allocations = buffered_allocations.shift(execution_lag_bars).fillna(0.0)
+    executed_allocations = apply_execution_lag(buffered_allocations, params)
 
-    # 5. Generate VectorBT portfolio from target percent orders
+    # 5. Perpetual funding is a real cost on the DEPLOYED notional, so it is charged
+    #    through the price series handed to the engine: the reported equity is net of
+    #    carry, and shorts receive it automatically. Signals above stay on RAW closes.
+    use_funding = bool(params.get("use_funding", True))
+    execution_closes = funding_adjusted_closes(closes, fundings) if use_funding else closes
+
+    # 6. Generate VectorBT portfolio from target percent orders
     portfolio = vbt.Portfolio.from_orders(
-        close=closes,
+        close=execution_closes,
         size=executed_allocations,
         size_type="targetpercent",
         fees=fee_rate,

@@ -14,20 +14,26 @@ import numpy as np
 import pandas as pd
 import vectorbt as vbt
 
+from vectorflow.utils.stats import DEFAULT_PERIODS_PER_YEAR as PERIODS_PER_YEAR
+
 
 # ==============================================================================
 # 1. HELPER FUNCTIONS
 # ==============================================================================
 
 def get_annualization_factor(timeframe="4h"):
-    """Returns the annualization factor based on the timeframe string."""
-    tf = timeframe.lower()
-    if tf == "1h": return np.sqrt(365 * 24) #noqa
-    if tf == "4h": return np.sqrt(365 * 6) #noqa
-    if tf == "1d": return np.sqrt(365) #noqa
-    if tf == "15m": return np.sqrt(365 * 96) #noqa
-    # Default fallback
-    return np.sqrt(365)
+    """
+    Returns the annualization factor for a timeframe string, using the canonical
+    `vectorflow.utils.stats.DEFAULT_PERIODS_PER_YEAR` (365.25) so portfolio metrics and
+    validation statistics cannot disagree on the annualisation convention.
+    """
+    periods = {
+        "1h": PERIODS_PER_YEAR * 24,
+        "4h": PERIODS_PER_YEAR * 6,
+        "1d": PERIODS_PER_YEAR,
+        "15m": PERIODS_PER_YEAR * 96,
+    }
+    return np.sqrt(periods.get(timeframe.lower(), PERIODS_PER_YEAR))
 
 
 # ==============================================================================

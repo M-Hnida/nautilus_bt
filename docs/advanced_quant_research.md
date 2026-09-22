@@ -284,6 +284,10 @@ User asked whether HMMs and meta-labeling could upgrade DMFD. Eight additional c
 
 ## 10. Pivot Trend [ChartPrime] Port + ER/Kelly Test (2026-09-10)
 
+> **RETIRED 2026-09-19.** `vectorflow/strategies/pivot_trend.py` and `config/pivot_trend.yaml` were deleted after a
+> common-panel measurement at identical costs: net -36.0%, annualised Sharpe -1.212 (`METHODOLOGY.md` §8.1.2).
+> This section is kept as a research log — a record of what was tried and rejected — not as a description of live code.
+
 User supplied the Pine v6 indicator and requested: write it as a production strategy in `vectorflow/strategies/` (optimizer integration), test it on 15m BTC, add non-trending-market filtering and Kelly sizing.
 
 **Causal port.** `vectorflow/strategies/pivot_trend.py` replicates the Pine logic exactly, including the load-bearing pivot-confirmation lag (`right_bars`): a pivot is only knowable `right_bars` bars after it forms. A naive no-lag port would have reported OOS Sharpe +1.69 on the defaults — that number is lookahead bias, not edge (quantified in `misc/pivot_trend_test.py`). Costs: taker 4bp + 1bp slippage per side on turnover, funding embedded via a funding-adjusted price series (correct for both longs and shorts; funding drag on a long book is ~5.15%/yr on this data), 1-bar execution lag. Data: BTCUSDT 15m + funding, 2024-09-07 .. 2026-09-07 (70,080 bars, merged into `data/BTCUSDT_15m_futures_with_funding.csv`).

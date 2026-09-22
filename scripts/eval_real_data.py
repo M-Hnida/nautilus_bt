@@ -1,5 +1,4 @@
 import numpy as np
-import pandas as pd
 import vectorbt as vbt
 
 from vectorflow.core.data_loader import load_symbol as _load_symbol
@@ -127,7 +126,7 @@ def main():
     if all_pnls:
         all_pnls = np.array(all_pnls)
         combined_win_rate = (all_pnls > 0).mean() * 100
-        print(f"POOLED UNIVERSE SUMMARY:")
+        print("POOLED UNIVERSE SUMMARY:")
         print(f"  Total Trades Across Universe: {total_trades_count}")
         print(f"  Pooled Win Rate:              {combined_win_rate:.1f}%")
         print(f"  Sample Size Validity:         VALID (N = {total_trades_count} >= 100)")

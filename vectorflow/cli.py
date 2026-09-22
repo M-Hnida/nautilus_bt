@@ -7,25 +7,17 @@ Encapsulates data loading, backtesting, optimization, and validation pipelines.
 """
 
 import argparse
-from datetime import timedelta
 import logging
-import os
 import sys
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
 import warnings
-import pandas as pd
+import numpy as np
 import vectorbt as vbt
 
-from vectorflow.core.binance_client import (
-    build_hourly_frame,
-    make_synthetic_data,
-)
-from vectorflow.core.config_manager import load_strategy_config
-from vectorflow.core.data_loader import load_ohlc_csv, symbol_from_path
-from vectorflow.core.paths import CONFIG_DIRECTORY, DATA_DIRECTORY, get_data_path
+from vectorflow.backtest.runner import BacktestRunner
+from vectorflow.core.paths import CONFIG_DIRECTORY
 from vectorflow.core.portfolio_builder import (
-    create_portfolio,
     get_available_strategies,
     get_optimization_grid,
     get_strategy_info,
@@ -33,7 +25,6 @@ from vectorflow.core.portfolio_builder import (
 from vectorflow.scaffold import scaffold_new_strategy
 from vectorflow.optimization.grid_search import run_optimization
 from vectorflow.optimization.param_monte_carlo import run_monte_carlo_analysis
-from vectorflow.utils.config_validator import quick_validate
 from vectorflow.validation.path_randomization import run_path_randomization_mc
 from vectorflow.validation.walk_forward import run_walkforward_analysis
 from vectorflow.visualization.plotters import plot_comprehensive_analysis
@@ -55,89 +46,30 @@ TIME_RANGE_DAYS = {
 
 
 class StrategyEngine:
-    """Core engine responsible for data loading, backtesting, and validation."""
+    """Core engine responsible for orchestrating backtesting, optimization, and validation."""
 
     def __init__(self, strategy_name: str, use_demo_data: bool = False, seed: Optional[int] = None):
         self.strategy_name = strategy_name
         self.use_demo_data = use_demo_data
         self.seed = seed
-        self.config = self._load_config()
+        self.runner = BacktestRunner(
+            strategy_name=self.strategy_name,
+            use_demo_data=self.use_demo_data,
+        )
+        self.config = self.runner.config
         self.primary_data = None
 
-    def _load_config(self) -> Dict[str, Any]:
-        try:
-            raw_config = load_strategy_config(self.strategy_name) or {}
-        except FileNotFoundError:
-            logger.warning(
-                f"No config file for '{self.strategy_name}'; running with built-in strategy "
-                f"defaults. Add config/{self.strategy_name}.yaml to set parameters and data."
-            )
-            raw_config = {}
-
-        config = raw_config.copy()
-        config["name"] = self.strategy_name
-
-        if not quick_validate(self.strategy_name, config, auto_fix=False):
-            logger.warning(f"Configuration for '{self.strategy_name}' has potential validation warnings.")
-
-        return config
-
     def load_data(self, time_range: Optional[str] = None):
-        """Load required dataset, supporting synthetic demo data, CSV files, and Binance futures."""
+        """Load required dataset using canonical BacktestRunner."""
         logger.info(f"Loading data for {self.strategy_name} ({time_range or 'Full History'})...")
-
-        if self.use_demo_data:
-            logger.info("Using synthetic BTC perpetual data (demo mode)...")
-            px, funding = make_synthetic_data()
-            self.primary_data = build_hourly_frame(px, funding)
-            return
-
-        # Standard CSV discovery from config
-        csv_paths = self.config.get("csv_path", [])
-        if not csv_paths:
-            csv_paths = self.config.get("parameters", {}).get("csv_path", [])
-        if not csv_paths and "data" in self.config and "path" in self.config["data"]:
-            csv_paths = [self.config["data"]["path"]]
-
-        if isinstance(csv_paths, str):
-            csv_paths = [csv_paths]
-
-        if not csv_paths:
-            if DATA_DIRECTORY.exists():
-                csv_paths = [str(f) for f in DATA_DIRECTORY.glob("*.csv")]
-
-        if not csv_paths:
-            raise ValueError(f"No CSV data files configured or found for {self.strategy_name}.")
-
-        # Load every configured CSV. A single file yields one OHLC DataFrame;
-        # multiple files yield a {symbol: DataFrame} panel so cross-sectional
-        # strategies actually see the full universe instead of one arbitrary file.
-        loaded_frames: Dict[str, pd.DataFrame] = {}
-        for csv_path in csv_paths:
-            target_csv = get_data_path(csv_path)
-            frame = load_ohlc_csv(target_csv)
-
-            # Apply time_range anchored to each frame's latest available timestamp
-            if time_range and time_range in TIME_RANGE_DAYS:
-                days = TIME_RANGE_DAYS[time_range]
-                end_timestamp = frame.index.max()
-                start_timestamp = end_timestamp - timedelta(days=days)
-                frame = frame[frame.index >= start_timestamp]
-
-            loaded_frames[symbol_from_path(target_csv)] = frame
-
-        if len(loaded_frames) == 1:
-            self.primary_data = next(iter(loaded_frames.values()))
-            logger.info(f"[OK] Loaded {len(self.primary_data)} bars from {csv_paths[0]}")
-        else:
-            self.primary_data = loaded_frames
-            bar_counts = ", ".join(f"{symbol}={len(frame)}" for symbol, frame in loaded_frames.items())
-            logger.info(f"[OK] Loaded multi-asset panel ({len(loaded_frames)} symbols): {bar_counts}")
+        self.runner.time_range = time_range
+        self.primary_data = self.runner.load_data()
 
     def run_backtest(self, parameters: Dict[str, Any]) -> vbt.Portfolio:
-        """Run backtest with given parameters."""
-        portfolio = create_portfolio(self.strategy_name, self.primary_data, parameters)
-        return portfolio
+        """Run backtest using canonical BacktestRunner."""
+        result = self.runner.run(parameters=parameters, evaluate_propr=True)
+        return result.portfolio
+
 
     def run_optimization(self) -> Dict[str, Any]:
         """Run parameter optimization."""
@@ -376,7 +308,7 @@ class CLI:
             p_val = stats_mc.get("p_value_return", 1.0)
             significance = "Statistically Significant (p < 0.05)" if p_val < 0.05 else "Not Statistically Significant (p >= 0.05)"
             print("-" * 60)
-            print(f"Path Monte Carlo Null Hypothesis Edge Test:")
+            print("Path Monte Carlo Null Hypothesis Edge Test:")
             print(f"  P-value: {p_val:.4f} ({significance})")
             print(f"  5th-95th Return Range: [{stats_mc.get('percentile_return_5', 0):.1f}%, {stats_mc.get('percentile_return_95', 0):.1f}%]")
             print(f"  95% Worst-Case Drawdown: {stats_mc.get('percentile_max_dd_95', 0):.1f}%")
@@ -437,7 +369,7 @@ def main():
         return
 
     if len(sys.argv) > 1 and sys.argv[1] == "backtest":
-        from backtest.runner import run_backtest
+        from vectorflow.backtest.runner import run_backtest
         bt_parser = argparse.ArgumentParser(prog="python -m vectorflow.cli backtest", description="Run strategy backtest via BacktestRunner")
         bt_parser.add_argument("strategy", help="Strategy name from registry")
         bt_parser.add_argument("--propr", action="store_true", help="Evaluate Propr Classic 1-Step barrier rules")
@@ -471,7 +403,7 @@ def main():
         return
 
     if args.propr:
-        from backtest.runner import run_backtest
+        from vectorflow.backtest.runner import run_backtest
         run_backtest(
             strategy_name=args.strategy,
             time_range=args.time_range,

@@ -8,9 +8,10 @@ csv_path:
 
 parameters:
   timeframe: "1d"
+  use_funding: true              # charge perpetual funding on the deployed notional (§8.1.3)
   # ---------------------------------------------------------------------------
   # Sizing gears. Numbers below are the MEASURED ones from
-  # scripts/run_survival_calibration.py: 10 symbols, 1094 hourly-bracketed UTC
+  # scripts/research/run_survival_calibration.py: 10 symbols, 1094 hourly-bracketed UTC
   # days (2023-09-09 -> 2026-09-06), causal .shift(1) execution lag, 5 bp of
   # friction per traded notional, drawdown risk from a 2000-path stationary
   # block bootstrap (Politis & Romano) with a 2.94-day Politis-White block

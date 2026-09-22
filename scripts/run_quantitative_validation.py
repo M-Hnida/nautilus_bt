@@ -8,12 +8,10 @@ Runs comprehensive institutional validation pipeline:
 3. 1,000-iteration Prop Firm Barrier simulation (Propr 1-Step Static vs HyroTrader Trailing).
 4. Exogenous market shock (-15% flash dump) and friction stress testing.
 """
+# ruff: noqa: F841
 
 import sys
 from pathlib import Path
-import numpy as np
-import pandas as pd
-import vectorbt as vbt
 
 # Ensure package importability
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -61,11 +59,11 @@ def run_full_validation():
     is_metrics = oos_results["in_sample"]
     oos_metrics = oos_results["out_of_sample"]
     
-    print(f"  In-Sample (IS, 70% History):")
+    print("  In-Sample (IS, 70% History):")
     print(f"    - Annualized Return (CAGR): {is_metrics['annualized_cagr']*100:.2f}%")
     print(f"    - Sharpe Ratio:             {is_metrics['sharpe_ratio']:.2f}")
     print(f"    - Max Drawdown:             {is_metrics['max_drawdown']*100:.2f}%")
-    print(f"  Out-of-Sample (OOS, 30% Unseen History):")
+    print("  Out-of-Sample (OOS, 30% Unseen History):")
     print(f"    - Annualized Return (CAGR): {oos_metrics['annualized_cagr']*100:.2f}%")
     print(f"    - Sharpe Ratio:             {oos_metrics['sharpe_ratio']:.2f}")
     print(f"    - Max Drawdown:             {oos_metrics['max_drawdown']*100:.2f}%")
@@ -91,11 +89,11 @@ def run_full_validation():
     sharpe_dist = mc_results["sharpe_distribution"]
     dd_dist = mc_results["drawdown_distribution"]
     
-    print(f"  Simulated Sharpe Ratio (90% Confidence Interval):")
+    print("  Simulated Sharpe Ratio (90% Confidence Interval):")
     print(f"    - 5th Percentile:           {sharpe_dist['percentile_5']:.2f}")
     print(f"    - Median:                   {sharpe_dist['median']:.2f}")
     print(f"    - 95th Percentile:          {sharpe_dist['percentile_95']:.2f}")
-    print(f"  Worst-Case Drawdown Quantiles (Value-at-Risk):")
+    print("  Worst-Case Drawdown Quantiles (Value-at-Risk):")
     print(f"    - Median Max Drawdown:      {dd_dist['median_max_dd']*100:.2f}%")
     print(f"    - 95% Worst-Case VaR MaxDD: {dd_dist['var_95_max_dd']*100:.2f}%")
     print(f"    - 99% Worst-Case VaR MaxDD: {dd_dist['var_99_max_dd']*100:.2f}%")
@@ -122,7 +120,7 @@ def run_full_validation():
         seed=42,
     )
     
-    print(f"  A. PROPR CLASSIC 1-STEP (+10% Target vs 6.0% STATIC Drawdown):")
+    print("  A. PROPR CLASSIC 1-STEP (+10% Target vs 6.0% STATIC Drawdown):")
     print(f"    - Probability of Passing P(Pass):  {propr_sim['pass_probability']*100:.1f}%")
     print(f"    - Probability of Ruin P(Ruin):     {propr_sim['ruin_probability']*100:.1f}%")
     print(f"    - Fastest 25% Time to Funded:      {propr_sim['pass_timeline_days']['fastest_25_percent']:.0f} days ({propr_sim['pass_timeline_days']['fastest_25_percent']/30.4:.1f} mo)")
@@ -139,7 +137,7 @@ def run_full_validation():
         seed=42,
     )
     
-    print(f"  B. HYROTRADER PHASE 1 (+8% Target vs 10.0% TRAILING Drawdown):")
+    print("  B. HYROTRADER PHASE 1 (+8% Target vs 10.0% TRAILING Drawdown):")
     print(f"    - Probability of Passing P(Pass):  {hyro_sim['pass_probability']*100:.1f}%")
     print(f"    - Probability of Ruin P(Ruin):     {hyro_sim['ruin_probability']*100:.1f}%")
     print(f"    - Fastest 25% Time to Pass:        {hyro_sim['pass_timeline_days']['fastest_25_percent']:.0f} days ({hyro_sim['pass_timeline_days']['fastest_25_percent']/30.4:.1f} mo)")
@@ -156,10 +154,11 @@ def run_full_validation():
     flash_res = stress_results["flash_crash_stress"]
     fric_res = stress_results["friction_shock"]
     
-    print(f"  Flash Crash Scenario (-15% Single-Day Flash Dump):")
-    print(f"    - Drawdown After Flash Dump:  {flash_res['max_drawdown_after_shock']*100:.2f}%")
+    print("  Flash Crash Scenario (-15% Single-Day Flash Dump):")
+    print(f"    - MaxDD After Flash Dump:     {flash_res['max_drawdown_after_shock']*100:.2f}% (peak-to-trough, midpoint placement)")
+    print(f"    - Barrier Distance [{flash_res['barrier_measure']}]: {flash_res['barrier_distance']*100:.2f}% (worst-case shock day, exposure={flash_res['exposure_basis']})")
     print(f"    - Survived Prop Firm Barrier: {flash_res['survived_prop_barrier']}")
-    print(f"  Friction Shock Scenario (2x Taker Fees & Slippage):")
+    print("  Friction Shock Scenario (2x Taker Fees & Slippage):")
     print(f"    - Shocked CAGR:               {fric_res['shocked_cagr']*100:.2f}%")
     print(f"    - Shocked Sharpe:             {fric_res['shocked_sharpe']:.2f}")
     print(f"    - Remains Net Profitable:     {fric_res['remains_profitable']}\n")

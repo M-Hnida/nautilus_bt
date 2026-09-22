@@ -10,7 +10,8 @@ Conventions
   values = target fraction of equity (e.g. 0.05 = 5% long).
 - ``funding_rates``: DataFrame of per-period funding rates (decimal, e.g.
   0.0001 = 1 bp) indexed by timestamp, columns = assets. May be at 8h or
-  1h frequency; resampled to daily sums aligned to ``allocations`` dates.
+  1h frequency; aggregated to per-period totals by ``aggregate_funding_rates``
+  (see the broadcast warning there -- summing raw hourly rows overcounts 8x).
 - Each funding payment = -position_notional_frac * rate for that period,
   i.e. longs pay positive funding, shorts receive it.
 - ``equity`` (optional Series): per-bar equity for scaling absolute PnL.
@@ -24,16 +25,65 @@ from typing import Any, Dict, Tuple
 import pandas as pd
 
 FUNDING_PERIODS_PER_DAY = 3  # 8h funding
+FUNDING_BLOCK = "8h"         # the period the exchange quotes a rate for
+
+
+def aggregate_funding_rates(series: pd.Series, freq_rule: str) -> pd.Series:
+    """Total funding charged over each ``freq_rule`` bar.
+
+    The source column holds a RATE PER HOUR that is broadcast unchanged across each
+    8h funding block (verified on ``data/*_1h_futures_with_funding.csv``: ~8 identical
+    rows per block, changing only at the 00/08/16 UTC settlements). A naive
+    ``series.resample(freq_rule).sum()`` therefore counts each of the 3 daily
+    settlements 8 times -- a factor-8 overstatement, i.e. BTC funding reads 58.8%/yr
+    instead of the true ~7.3%/yr.
+
+    Rule: collapse each 8h block to its mean rate (the mean also absorbs the 1-hour
+    labelling jitter seen on ~29% of blocks, where the previous rate lingers at the
+    boundary hour), then sum the blocks inside the target bar.
+    """
+    if series.empty:
+        return series
+    idx = pd.DatetimeIndex(pd.to_datetime(series.index, utc=True))
+    framed = series.copy()
+    framed.index = idx
+
+    # One effective rate per 8h settlement (per block, so partial edge blocks and the
+    # labelling jitter are handled locally instead of flipping the whole series).
+    blocks = framed.resample(FUNDING_BLOCK, origin="start_day")
+    per_block = blocks.mean()
+    return per_block.resample(freq_rule).sum(min_count=1).fillna(0.0)
+
+
+def funding_adjusted_closes(
+    closes: pd.DataFrame, per_bar_funding: pd.DataFrame
+) -> pd.DataFrame:
+    """Mark closes down by the funding paid to hold them, bar by bar.
+
+    Holding one unit of notional through a positive funding rate ``f`` costs ``f``, so
+    the mark of a held position follows ``closes * prod(1 - f)``. Passing this series
+    to ``Portfolio.from_orders`` charges the carry on the DEPLOYED notional, and short
+    positions receive it automatically (their weight is negative).
+
+    Signals must be computed on the RAW closes: this series is only for execution
+    accounting. Rates are clipped to -50% per bar as a sanity guard against corrupt
+    input.
+    """
+    rates = per_bar_funding.reindex(closes.index).fillna(0.0)
+    common = [c for c in closes.columns if c in rates.columns]
+    if not common:
+        return closes
+    factor = (1.0 - rates[common].clip(lower=-0.5)).cumprod()
+    return closes * factor
 
 
 def resample_funding_to_daily(funding_rates: pd.DataFrame) -> pd.DataFrame:
-    """Sum intraday funding rates to daily totals per asset."""
+    """Total funding charged per day, per asset (see ``aggregate_funding_rates``)."""
     if funding_rates.empty:
         return funding_rates
-    idx = pd.DatetimeIndex(pd.to_datetime(funding_rates.index, utc=True))
-    framed = funding_rates.copy()
-    framed.index = idx
-    daily = framed.resample("1D").sum(min_count=1)
+    daily = pd.DataFrame(
+        {col: aggregate_funding_rates(funding_rates[col], "1D") for col in funding_rates.columns}
+    )
     daily.index = (
         daily.index.tz_convert(None) if daily.index.tz is not None else daily.index
     )
@@ -75,6 +125,7 @@ def compute_funding_pnl(
     funding_pnl is in equity-fraction units unless ``equity`` is given, in
     which case each bar is scaled by that bar's equity value.
     """
+    target_tz = getattr(allocations.index, "tz", None)
     alloc, fund = _align_daily(allocations, funding_rates)
     per_asset = -alloc * fund
     series = per_asset.sum(axis=1)
@@ -89,6 +140,11 @@ def compute_funding_pnl(
         )
         per_asset = per_asset.mul(eq, axis=0)
         series = series.mul(eq)
+
+    if target_tz is not None:
+        series.index = series.index.tz_localize(target_tz)
+        per_asset.index = per_asset.index.tz_localize(target_tz)
+
     return series, per_asset
 
 
@@ -165,6 +221,12 @@ def funding_carry_filter(
     if daily.empty:
         return alloc.copy()
     try:
+        if alloc.index.tz is not None and daily.index.tz is None:
+            daily = daily.copy()
+            daily.index = daily.index.tz_localize(alloc.index.tz)
+        elif alloc.index.tz is None and daily.index.tz is not None:
+            daily = daily.copy()
+            daily.index = daily.index.tz_convert(None)
         fund = daily.reindex(index=alloc.index, columns=alloc.columns).fillna(0.0).astype(float)
     except (TypeError, ValueError):
         return alloc.copy()

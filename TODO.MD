@@ -214,9 +214,10 @@ and `quant_validator.py` implements OOS split, block-bootstrap MC, barrier MC an
       API + bots welcome), **wrong venue for Propr**. Document the venue boundary or split it out.
 - [ ] `artifacts/live_monitoring_dashboard.html` — labelled "live" but is synthetic; relabel or delete
 - [ ] `artifacts/backtest_vs_live_reconciliation.html` — same: `--demo` synthetic, relabel
-- [ ] `hyperbot/execution/nodes/pca_sprinter_node.py` — instantiates a strategy but never builds/starts a
-      `TradingNode`; `--rebalance-once` flag is defined but never referenced
-- [ ] `scripts/run_nautilus_hyperliquid_node.py` — dead launcher: builds config, logs "ready", exits
+- [x] ~~`hyperbot/execution/nodes/pca_sprinter_node.py`~~ — resolved 2026-09-19: the node, its
+      `pca_sprinter` strategy and the `pca_dispersion` alpha it wrapped were deleted (METHODOLOGY §8.1.2)
+- [x] ~~`scripts/run_nautilus_hyperliquid_node.py`~~ — resolved 2026-09-19: dead launcher (raises
+      `NotImplementedError` by construction), deleted (ARCHITECTURE_REVIEW §5d)
 - [ ] `scripts/generate_nautilus_tearsheet.py:183` — mislabels a vectorized simulation as
       `ProprCppiDispersionStrategy`; the Nautilus class is never executed there
 - [ ] `plots/propr_classic_1step_validation.png` — generated ad-hoc, no committed generator script
@@ -246,7 +247,9 @@ and `quant_validator.py` implements OOS split, block-bootstrap MC, barrier MC an
 - [x] Corrected the funding comment: measured **−25.7%/3y (≈−9.4%/yr)** at unit gross — excluding
       funding is *optimistic*, not conservative
 - [x] Built a clean Nautilus backtest of the actual Propr strategy
-      (`hyperbot/backtest/propr_backtest.py`, `scripts/run_propr_nautilus_backtest.py`)
+      (`hyperbot/backtest/propr_backtest.py`; the 14-line launcher
+      `scripts/run_propr_nautilus_backtest.py` was **deleted 2026-09-19** as an exact duplicate --
+      use `python -m hyperbot.backtest.propr_backtest`)
 - [x] Restructured `hyperbot/` into layers:
       `strategies/` · `execution/{venues,nodes}/` · `backtest/` · `validation/` · `monitoring/`
 - [x] Verified Propr beta endpoint reachable + characterized auth surface (401 on all protected routes)

@@ -16,6 +16,7 @@ csv_path:
 
 parameters:
   timeframe: "1d"      # Supported: '1d', '4h', '8h'
+  use_funding: true    # charge perpetual funding on the deployed notional (METHODOLOGY §8.1.3)
   lookback_fast: 5     # Specified in days (auto-scales across timeframes)
   lookback_slow: 15    # Specified in days
   trend_window: 20     # Specified in days

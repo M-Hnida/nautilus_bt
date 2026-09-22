@@ -9,7 +9,7 @@ Provides industry-grade Plotly visual overlays:
 4. Multi-indicator overlays (EMA, Bands, MAs) and dedicated subplots (Funding, RSI, Entropy).
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple, Union
 import numpy as np
 import pandas as pd
@@ -201,7 +201,23 @@ def add_trade_signals(
     # Check whether fig has subplots or is a standalone figure
     grid_kwargs = {"row": row, "col": col} if hasattr(fig, "_grid_ref") and fig._grid_ref is not None else {}
 
-    # Accumulate trade threads and markers
+    # --- Group trades by position_id so each position renders as:
+    #       ONE entry marker  (first entry bar of the position)
+    #       ONE exit marker   (final full-exit bar)
+    #       ONE connector     (entry bar → exit bar, horizontal thread at entry price)
+    # This eliminates the "fan of lines from one entry to many exits" visual artefact.
+
+    # Check for parent_id (VectorBT default for trade parent order) or position_id
+    pos_id_col = "parent_id" if "parent_id" in trades_df.columns else ("position_id" if "position_id" in trades_df.columns else None)
+
+    if pos_id_col is not None:
+        groups = trades_df.groupby(pos_id_col, sort=False)
+    else:
+        # Fallback: treat every trade record as its own position
+        trades_df = trades_df.copy()
+        trades_df["_pos_id_fallback"] = trades_df.index
+        groups = trades_df.groupby("_pos_id_fallback", sort=False)
+
     win_x: List[Any] = []
     win_y: List[float] = []
     win_text: List[str] = []
@@ -216,60 +232,80 @@ def add_trade_signals(
 
     profit_idx = 0
     loss_idx = 0
+    pos_number = 0
 
-    for idx in range(len(trades_df)):
-        trade = trades_df.iloc[idx]
-        entry_idx = int(trade["entry_idx"])
-        exit_idx = int(trade["exit_idx"])
+    for position_id, grp in groups:
+        pos_number += 1
 
+        # First entry bar / last exit bar for this position
+        first_row = grp.loc[grp["entry_idx"].idxmin()]
+        last_row = grp.loc[grp["exit_idx"].idxmax()]
+
+        entry_idx = int(first_row["entry_idx"])
+        exit_idx = int(last_row["exit_idx"])
+
+        # Resolve asset name & bar prices (snapped to chart close, never fill price)
         col_name = symbol or "Asset"
         if isinstance(close_prices, pd.DataFrame):
-            c_idx = int(trade.get("col", 0))
+            c_idx = int(first_row.get("col", 0))
             col_name = str(close_prices.columns[c_idx])
-            entry_px_default = float(close_prices.iloc[entry_idx, c_idx])
-            exit_px_default = float(close_prices.iloc[exit_idx, c_idx])
+            chart_entry_px = float(close_prices.iloc[entry_idx, c_idx])
+            chart_exit_px = float(close_prices.iloc[exit_idx, c_idx])
         else:
-            entry_px_default = float(close_prices.iloc[entry_idx])
-            exit_px_default = float(close_prices.iloc[exit_idx])
-
-        entry_price = float(trade["entry_price"]) if "entry_price" in trade and not pd.isna(trade["entry_price"]) else entry_px_default
-        exit_price = float(trade["exit_price"]) if "exit_price" in trade and not pd.isna(trade["exit_price"]) else exit_px_default
+            chart_entry_px = float(close_prices.iloc[entry_idx])
+            chart_exit_px = float(close_prices.iloc[exit_idx])
 
         entry_date = wrapper.index[entry_idx]
         exit_date = wrapper.index[exit_idx]
 
-        # Trade direction
-        direction_val = trade.get("direction", 0)
-        is_long = (direction_val == 0) if "direction" in trade else (float(trade.get("size", 1.0)) >= 0)
+        # Direction (use first sub-trade record)
+        direction_val = first_row.get("direction", 0)
+        is_long = (direction_val == 0) if "direction" in first_row.index else True
         direction_str = "LONG" if is_long else "SHORT"
 
-        pnl = float(trade.get("pnl", (exit_price - entry_price) if is_long else (entry_price - exit_price)))
-        pnl_pct = float(trade.get("return", ((exit_price / entry_price - 1.0) if is_long else (1.0 - exit_price / entry_price)))) * 100.0
+        # Aggregate metrics across all sub-trades in this position
+        net_pnl = float(grp["pnl"].sum()) if "pnl" in grp.columns else 0.0
+        total_size = float(grp["size"].sum()) if "size" in grp.columns else 0.0
+        total_entry_fees = float(grp["entry_fees"].sum()) if "entry_fees" in grp.columns else 0.0
+        total_exit_fees = float(grp["exit_fees"].sum()) if "exit_fees" in grp.columns else 0.0
+        total_fees = total_entry_fees + total_exit_fees
+        n_sub = len(grp)
         duration_bars = exit_idx - entry_idx
-        is_profit = pnl > 0
+        is_profit = net_pnl > 0
+
+        # Avg fill prices for hover context
+        fill_entry_px = float(first_row.get("entry_price", chart_entry_px))
+        fill_exit_px = float(last_row.get("exit_price", chart_exit_px))
+        pnl_pct = (net_pnl / (total_size * fill_entry_px) * 100.0) if (total_size * fill_entry_px) != 0 else 0.0
 
         # Outcome tag
         outcome_tag = "Signal Exit"
         if tp_stop is not None:
-            if (is_long and exit_price >= entry_price * (1.0 + tp_stop * 0.99)) or \
-               (not is_long and exit_price <= entry_price * (1.0 - tp_stop * 0.99)):
+            if (is_long and fill_exit_px >= fill_entry_px * (1.0 + tp_stop * 0.99)) or \
+               (not is_long and fill_exit_px <= fill_entry_px * (1.0 - tp_stop * 0.99)):
                 outcome_tag = "Take-Profit Hit 🎯"
         if sl_stop is not None:
-            if (is_long and exit_price <= entry_price * (1.0 - sl_stop * 1.01)) or \
-               (not is_long and exit_price >= entry_price * (1.0 + sl_stop * 1.01)):
+            if (is_long and fill_exit_px <= fill_entry_px * (1.0 - sl_stop * 1.01)) or \
+               (not is_long and fill_exit_px >= fill_entry_px * (1.0 + sl_stop * 1.01)):
                 outcome_tag = "Stop-Loss Hit 🛑"
 
+        # Connector hover
         thread_hover = (
-            f"<b>Trade #{idx + 1} ({direction_str} {col_name})</b><br>"
-            f"Entry: {entry_date.strftime('%Y-%m-%d %H:%M')} @ ${entry_price:,.2f}<br>"
-            f"Exit:  {exit_date.strftime('%Y-%m-%d %H:%M')} @ ${exit_price:,.2f}<br>"
-            f"PnL:   {'+' if pnl > 0 else ''}${pnl:,.2f} ({pnl_pct:+.2f}%)<br>"
+            f"<b>Position #{position_id} ({direction_str} {col_name})</b><br>"
+            f"Sub-trades: {n_sub}<br>"
+            f"Total Qty:  {total_size:,.4f} units (~${total_size * fill_entry_px:,.2f})<br>"
+            f"Entry: {entry_date.strftime('%Y-%m-%d %H:%M')} @ ${chart_entry_px:,.2f}<br>"
+            f"Exit:  {exit_date.strftime('%Y-%m-%d %H:%M')} @ ${chart_exit_px:,.2f}<br>"
+            f"Net PnL: {'+' if net_pnl > 0 else ''}${net_pnl:,.2f} ({pnl_pct:+.2f}%)<br>"
+            f"Total Fees: ${total_fees:,.2f}<br>"
             f"Duration: {duration_bars} bars<br>"
             f"Outcome: {outcome_tag}"
         )
 
+        # Connector: horizontal thread at ENTRY price level (entry_date → exit_date)
+        # This visually shows how long the position was held without ever going into the void.
         if settings.show_trade_threads:
-            if settings.differentiate_trades and len(trades_df) <= 50:
+            if settings.differentiate_trades and len(groups) <= 50:
                 thread_color = PROFIT_PALETTE[profit_idx % len(PROFIT_PALETTE)] if is_profit else LOSS_PALETTE[loss_idx % len(LOSS_PALETTE)]
                 if is_profit:
                     profit_idx += 1
@@ -278,10 +314,10 @@ def add_trade_signals(
                 fig.add_trace(
                     go.Scatter(
                         x=[entry_date, exit_date],
-                        y=[entry_price, exit_price],
+                        y=[chart_entry_px, chart_entry_px],
                         mode="lines",
                         line=dict(color=thread_color, width=settings.thread_line_width),
-                        name=f"Trade #{idx + 1} ({direction_str})",
+                        name=f"Position #{position_id} ({direction_str})",
                         hoverinfo="text",
                         hovertext=thread_hover,
                         showlegend=False,
@@ -291,17 +327,17 @@ def add_trade_signals(
             else:
                 if is_profit:
                     win_x.extend([entry_date, exit_date, None])
-                    win_y.extend([entry_price, exit_price, None])
+                    win_y.extend([chart_entry_px, chart_entry_px, None])
                     win_text.extend([thread_hover, thread_hover, None])
                 else:
                     loss_x.extend([entry_date, exit_date, None])
-                    loss_y.extend([entry_price, exit_price, None])
+                    loss_y.extend([chart_entry_px, chart_entry_px, None])
                     loss_text.extend([thread_hover, thread_hover, None])
 
         # TP / SL projections if enabled
         if settings.show_tp_sl and (tp_stop is not None or sl_stop is not None):
-            tp_price = entry_price * (1.0 + tp_stop if is_long else 1.0 - tp_stop) if tp_stop is not None else None
-            sl_price = entry_price * (1.0 - sl_stop if is_long else 1.0 + sl_stop) if sl_stop is not None else None
+            tp_price = chart_entry_px * (1.0 + tp_stop if is_long else 1.0 - tp_stop) if tp_stop is not None else None
+            sl_price = chart_entry_px * (1.0 - sl_stop if is_long else 1.0 + sl_stop) if sl_stop is not None else None
             if tp_price is not None:
                 fig.add_trace(
                     go.Scatter(
@@ -311,7 +347,7 @@ def add_trade_signals(
                         line=dict(color=settings.tp_color, width=settings.tp_sl_line_width, dash="dot"),
                         name="TP Level",
                         hoverinfo="text",
-                        hovertext=f"Trade #{idx+1} TP: ${tp_price:,.2f}",
+                        hovertext=f"Pos #{position_id} TP: ${tp_price:,.2f}",
                         showlegend=False,
                     ),
                     **grid_kwargs,
@@ -325,23 +361,42 @@ def add_trade_signals(
                         line=dict(color=settings.sl_color, width=settings.tp_sl_line_width, dash="dot"),
                         name="SL Level",
                         hoverinfo="text",
-                        hovertext=f"Trade #{idx+1} SL: ${sl_price:,.2f}",
+                        hovertext=f"Pos #{position_id} SL: ${sl_price:,.2f}",
                         showlegend=False,
                     ),
                     **grid_kwargs,
                 )
 
-        # Marker coordinates
+        # Entry marker hover
+        entry_marker_hover = (
+            f"<b>{direction_str} ENTRY — Position #{position_id}</b><br>"
+            f"Asset: {col_name}<br>"
+            f"Time:  {entry_date.strftime('%Y-%m-%d %H:%M')}<br>"
+            f"Bar Price:  ${chart_entry_px:,.2f}<br>"
+            f"Fill Price: ${fill_entry_px:,.2f}<br>"
+            f"Total Qty:  {total_size:,.4f} units (~${total_size * fill_entry_px:,.2f})<br>"
+            f"Entry Fees: ${total_entry_fees:,.2f}"
+        )
         if is_long:
-            long_entries.append((entry_date, entry_price, f"Long Entry #{idx+1}<br>{entry_date.strftime('%Y-%m-%d %H:%M')}<br>Price: ${entry_price:,.2f}"))
+            long_entries.append((entry_date, chart_entry_px, entry_marker_hover))
         else:
-            short_entries.append((entry_date, entry_price, f"Short Entry #{idx+1}<br>{entry_date.strftime('%Y-%m-%d %H:%M')}<br>Price: ${entry_price:,.2f}"))
+            short_entries.append((entry_date, chart_entry_px, entry_marker_hover))
 
-        exit_hover = f"Exit #{idx+1} ({col_name})<br>{exit_date.strftime('%Y-%m-%d %H:%M')}<br>Price: ${exit_price:,.2f}<br>PnL: {pnl_pct:+.2f}% ({outcome_tag})"
-        exits_data.append((exit_date, exit_price, exit_hover, settings.tp_color if is_profit else settings.sl_color))
+        # Exit marker hover (aggregated across all sub-trades)
+        exit_marker_hover = (
+            f"<b>EXIT — Position #{position_id} ({direction_str} {col_name})</b><br>"
+            f"Time:  {exit_date.strftime('%Y-%m-%d %H:%M')}<br>"
+            f"Bar Price:  ${chart_exit_px:,.2f}<br>"
+            f"Fill Price: ${fill_exit_px:,.2f}<br>"
+            f"Net PnL:    {'+' if net_pnl > 0 else ''}${net_pnl:,.2f} ({pnl_pct:+.2f}%)<br>"
+            f"Total Fees: ${total_fees:,.2f} (Entry: ${total_entry_fees:,.2f}, Exit: ${total_exit_fees:,.2f})<br>"
+            f"Duration:   {duration_bars} bars | Sub-trades: {n_sub}<br>"
+            f"Exit Status: {outcome_tag}"
+        )
+        exits_data.append((exit_date, chart_exit_px, exit_marker_hover, settings.tp_color if is_profit else settings.sl_color))
 
     # Add batched thread traces
-    if settings.show_trade_threads and not (settings.differentiate_trades and len(trades_df) <= 50):
+    if settings.show_trade_threads and not (settings.differentiate_trades and pos_number <= 50):
         if win_x:
             fig.add_trace(
                 go.Scatter(
@@ -349,7 +404,7 @@ def add_trade_signals(
                     y=win_y,
                     mode="lines",
                     line=dict(color=settings.tp_color, width=settings.thread_line_width),
-                    name="Winning Trades (Entry -> Exit)",
+                    name="Winning Positions (Entry → Exit)",
                     hoverinfo="text",
                     hovertext=win_text,
                     legendgroup="win_trades",
@@ -363,7 +418,7 @@ def add_trade_signals(
                     y=loss_y,
                     mode="lines",
                     line=dict(color=settings.sl_color, width=settings.thread_line_width),
-                    name="Losing Trades (Entry -> Exit)",
+                    name="Losing Positions (Entry → Exit)",
                     hoverinfo="text",
                     hovertext=loss_text,
                     legendgroup="loss_trades",

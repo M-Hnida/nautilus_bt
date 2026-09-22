@@ -44,6 +44,8 @@ class DailyEquityRecorderConfig(ActorConfig, frozen=True):
     #: BarType strings to subscribe to. An Actor receives no bars without an
     #: explicit subscription, so this must be populated or the recorder is inert.
     bar_types: tuple[str, ...] = ()
+    #: Optional lookup {instrument_id: {date: funding_rate}} for perpetual funding settlement.
+    funding_lookup: Optional[Dict[str, Dict[Any, float]]] = None
 
 
 class DailyEquityRecorder(Actor):
@@ -53,7 +55,11 @@ class DailyEquityRecorder(Actor):
         super().__init__(config)
         self._venue = config.venue
         self._base_currency = config.base_currency
+        self._funding_lookup = config.funding_lookup or {}
         self._records: Dict[pd.Timestamp, float] = {}
+        self._raw_equity_records: Dict[pd.Timestamp, float] = {}
+        self._funding_pnl_records: Dict[pd.Timestamp, float] = {}
+        self._cumulative_funding: float = 0.0
         self._bars_seen = 0
         self._missing_equity = 0
         self._first_error: Optional[str] = None
@@ -65,13 +71,32 @@ class DailyEquityRecorder(Actor):
 
     def on_bar(self, bar: Bar) -> None:
         self._bars_seen += 1
-        equity = self._read_equity()
-        if equity is None:
+        inst_str = bar.bar_type.instrument_id.value
+        ts = pd.Timestamp(bar.ts_event, unit="ns", tz="UTC").normalize()
+
+        # Settle perpetual funding on position held into this bar
+        if self._funding_lookup and inst_str in self._funding_lookup:
+            pos_qty = float(self.portfolio.net_position(bar.bar_type.instrument_id))
+            if abs(pos_qty) > 1e-8:
+                lookup_map = self._funding_lookup[inst_str]
+                rate = None
+                for k in (ts, ts.normalize(), ts.date()):
+                    if k in lookup_map:
+                        rate = float(lookup_map[k])
+                        break
+                if rate is not None:
+                    # Long pays positive funding, short receives
+                    payment = -pos_qty * float(bar.close) * rate
+                    self._cumulative_funding += payment
+
+        raw_equity = self._read_equity()
+        if raw_equity is None:
             self._missing_equity += 1
             return
-        ts = pd.Timestamp(bar.ts_event, unit="ns", tz="UTC").normalize()
-        # Later bars in the same day overwrite earlier ones: last mark wins.
-        self._records[ts] = equity
+
+        self._raw_equity_records[ts] = raw_equity
+        self._funding_pnl_records[ts] = self._cumulative_funding
+        self._records[ts] = raw_equity + self._cumulative_funding
 
     def _read_equity(self) -> Optional[float]:
         """Net liquidation equity in the account base currency.
@@ -155,6 +180,26 @@ class DailyEquityRecorder(Actor):
         s = pd.Series(self._records)
         s = s[~s.index.duplicated(keep="last")].sort_index()
         return s.astype(float)
+
+    def raw_equity_series(self) -> pd.Series:
+        """Sorted, de-duplicated daily raw equity curve (before funding)."""
+        if not self._raw_equity_records:
+            return pd.Series(dtype=float)
+        s = pd.Series(self._raw_equity_records)
+        s = s[~s.index.duplicated(keep="last")].sort_index()
+        return s.astype(float)
+
+    def funding_series(self) -> pd.Series:
+        """Sorted, de-duplicated cumulative funding PnL series."""
+        if not self._funding_pnl_records:
+            return pd.Series(dtype=float)
+        s = pd.Series(self._funding_pnl_records)
+        s = s[~s.index.duplicated(keep="last")].sort_index()
+        return s.astype(float)
+
+    @property
+    def cumulative_funding(self) -> float:
+        return self._cumulative_funding
 
     @property
     def bars_seen(self) -> int:

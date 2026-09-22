@@ -1,12 +1,9 @@
 #!/usr/bin/env python3
-import pytest
 import numpy as np
 import pandas as pd
 from vectorflow.validation.prop_score import (
     compute_prop_score,
     evaluate_daily_returns_for_prop,
-    DEFAULT_DD_MAX,
-    DEFAULT_DAILY_MAX,
 )
 
 def test_compute_prop_score_ranking():

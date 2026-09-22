@@ -3,7 +3,7 @@
 Plateforme quantitative institutionnelle en architecture découplée à deux tiers pour la recherche d'alpha, l'optimisation paramétrique et le déploiement en direct avec contrôle des barrières de risque.
 
 > [!IMPORTANT]
-> **Garde-fous & Invariants** — Tout agent et contributeur doit respecter strictement [`AGENTS.md`](AGENTS.md) et [`docs/METHODOLOGY.md`](docs/METHODOLOGY.md).  
+> **Garde-fous & Invariants** — Tout agent et contributeur doit respecter strictement [`AGENTS.md`](AGENTS.md) et [`METHODOLOGY.md`](METHODOLOGY.md).  
 > Invariants non négociables :
 > 1. **Zéro fabrication** : Chaque métrique, ratio de Sharpe ou valeur de drawdown rapportée doit provenir directement de l'exécution active du code.
 > 2. **Rapport d'échec direct** : Tout échec de stress test, ablation ou rupture de barrière doit être reporté comme un échec (aucune inversion narrative).
@@ -33,12 +33,13 @@ graph TD
 - **Structure** :
   ```
   vectorflow/
-  ├── core/          # Configuration, data loader, static portfolio builder, paths
-  ├── strategies/    # 7 stratégies enregistrées avec signatures vbt.Portfolio
+  ├── backtest/      # BacktestRunner canonique (`python -m vectorflow.backtest`), ablation, métriques
+  ├── core/          # Configuration, data loader, registre statique, chemins, CPPI canonique (cppi.py), contrats
+  ├── strategies/    # 4 stratégies enregistrées avec signatures vbt.Portfolio
   ├── optimization/  # Grid search exhaustif et Monte Carlo paramétrique
-  ├── validation/    # Block-bootstrap stationnaire, OOS split, brackets intraday, ledger de funding
+  ├── validation/    # Block-bootstrap stationnaire, purged CV / CPCV, DSR / PBO, régimes, latence & friction, brackets intraday
   ├── visualization/ # Indicateurs graphiques et tracés Plotly
-  └── utils/         # Métriques de portefeuille et validateurs
+  └── utils/         # stats.py (Sharpe/Sortino/MaxDD canoniques), métriques de portefeuille, validateur de config
   ```
 
 ### 2. Tier 2 : `hyperbot` (Exécution & Vérification Institutionnelle NautilusTrader)
@@ -48,8 +49,21 @@ graph TD
 - **Structure** :
   ```
   hyperbot/
-  ├── execution/     # Stratégies natives Nautilus (PcaSprinter, ProprCppi), live node, Bybit V5, monitoring
-  └── validation/    # nautilus_backtest, nautilus_verification, balance reconciliation
+  ├── strategies/    # Stratégies natives Nautilus : base CPPI commune (cppi_dispersion_base.py), ProprCppi, ResidualFip
+  ├── backtest/      # Harness Nautilus commun (cppi_harness.py), runners par stratégie, equity recorder
+  ├── execution/     # Nœuds live (nodes/), venues Bybit V5 / Propr (venues/)
+  ├── monitoring/    # Snapshot de compte, payout / risque de ruine
+  └── validation/    # Vérification statistique des sorties Nautilus, réconciliation balance live
+  ```
+
+### 3. Périphérie
+  ```
+  config/            # YAML par stratégie (validation Pydantic fail-closed)
+  scripts/           # Outils exécutables (à plat) ; research/ = expériences one-shot ; archive/ = non exécutables (modules supprimés)
+  tests/             # Suite pytest
+  reports/           # Artefacts d'audit trackés (JSON / MD)
+  plots/, artifacts/ # Sorties générées (gitignorées sauf plots/signal_composite.json)
+  docs/              # Spécifications, primer de recherche, notes
   ```
 
 ---
@@ -91,27 +105,25 @@ pip install -r requirements.txt
 python main.py
 
 # Backtest rapide d'une stratégie
-python main.py pca_dispersion --demo
 python main.py daily_multi_factor
+python main.py adaptive_trend_reversion --demo
 
 # Pipeline de validation quantitative complet (OOS + Monte Carlo + Walk-Forward)
-python main.py ts_momentum --full
+python main.py daily_multi_factor --full
 
 # Validation quantitative institutionnelle
-python -m vectorflow.validation pca_dispersion --simulations 1000
+python -m vectorflow.validation residual_fip_multi_factor --simulations 1000
 ```
 
 ### Exécution & Monitoring Hyperbot (Tier 2)
 
 ```bash
-# Audit pré-vol et vérification du disjoncteur SOD
-python -m hyperbot.execution.nodes.pca_sprinter_node --capital 25000.0 --check-payout
-
 # Dashboard de monitoring live en mode console (Rich TUI)
 python -m hyperbot.monitoring.account --equity 29715.35
 
-# Backtest natif événementiel NautilusTrader
-python -m hyperbot.backtest.pca_backtest
+# Backtest natif événementiel NautilusTrader (harnais CPPI commun)
+python -m hyperbot.backtest.propr_backtest
+python -m hyperbot.backtest.residual_fip_backtest
 
 # Réconciliation live vs backtest théorique
 python -m hyperbot.validation.reconciliation --demo
@@ -121,20 +133,18 @@ python -m hyperbot.validation.reconciliation --demo
 
 ## Stratégies Enregistrées
 
-Toutes les stratégies VectorFlow sont enregistrées statiquement dans [`vectorflow/core/portfolio_builder.py`](vectorflow/core/portfolio_builder.py) :
+Toutes les stratégies VectorFlow sont enregistrées statiquement dans le registre canonique unique [`vectorflow/strategies/__init__.py`](vectorflow/strategies/__init__.py) (`STRATEGIES`). [`vectorflow/core/portfolio_builder.py`](vectorflow/core/portfolio_builder.py) lie ce **même objet** — il n'existe aucun dictionnaire dupliqué ni alias `STRATEGY_REGISTRY` (contrat détaillé : [`METHODOLOGY.md`](METHODOLOGY.md) §8.1).
 
 | Identifiant | Fichier Source | Thème & Logique Quantitative |
 |---|---|---|
 | `adaptive_trend_reversion` | [`vectorflow/strategies/adaptive_trend_reversion.py`](vectorflow/strategies/adaptive_trend_reversion.py) | Vitesse de Kalman (Ernie Chan) + KAMA + Connors Flush RSI(2) + Carry |
 | `daily_multi_factor` | [`vectorflow/strategies/daily_multi_factor.py`](vectorflow/strategies/daily_multi_factor.py) | Facteurs cross-sectionnels (momentum, funding slope, vol) sur 10 perps |
-| `diversified_hold` | [`vectorflow/strategies/diversified_hold.py`](vectorflow/strategies/diversified_hold.py) | Portefeuille équipondéré passif — **référence benchmark** |
-| `emerald_reversion` | [`vectorflow/strategies/emerald_reversion.py`](vectorflow/strategies/emerald_reversion.py) | Réversion cross-sectionnelle bear (Emerald 2025) + Dollar Neutrality + Deadband Carver + Lock-in Propr |
-| `pca_dispersion` | [`vectorflow/strategies/pca_dispersion.py`](vectorflow/strategies/pca_dispersion.py) | Décomposition factorielle PC1-PC3 + Sortino Risk Parity + Bear Sleeve + Macro Gate |
-| `pivot_trend` | [`vectorflow/strategies/pivot_trend.py`](vectorflow/strategies/pivot_trend.py) | Breakout de pivot trend (portage Pine Script v6 causal) sur BTC 15m |
 | `prop_firm_multi_factor` | [`vectorflow/strategies/prop_firm_multi_factor.py`](vectorflow/strategies/prop_firm_multi_factor.py) | Multi-facteurs + dimensionnement dynamique CPPI pour barrières prop firm |
-| `ts_momentum` | [`vectorflow/strategies/ts_momentum.py`](vectorflow/strategies/ts_momentum.py) | Time-series momentum multi-actifs avec sizing inverse-volatilité |
+| `residual_fip_multi_factor` | [`vectorflow/strategies/residual_fip_multi_factor.py`](vectorflow/strategies/residual_fip_multi_factor.py) | Momentum résiduel purgé du bêta + filtre Frog-In-The-Pan + gouvernance de corrélation + deadband d'inertie |
 
-Les stratégies d'exécution haute précision correspondantes pour NautilusTrader résident dans [`hyperbot/strategies/`](hyperbot/strategies/) (`emerald_reversion.py`, `pca_sprinter.py`, `propr_cppi_dispersion.py`).
+Cinq stratégies (`emerald_reversion`, `pca_dispersion`, `pivot_trend`, `ts_momentum`, `diversified_hold`) ont été **retirées** du registre après mesure : voir [`METHODOLOGY.md`](METHODOLOGY.md) §8.1.2 pour les chiffres de falsification et les artefacts concernés.
+
+Les stratégies d'exécution haute précision correspondantes pour NautilusTrader résident dans [`hyperbot/strategies/`](hyperbot/strategies/) (`propr_cppi_dispersion.py`, `residual_fip_dispersion.py`).
 
 ---
 
@@ -146,12 +156,9 @@ Toutes les configurations sont centralisées dans le dossier unique [`config/`](
 config/
 ├── adaptive_trend_reversion.yaml
 ├── daily_multi_factor.yaml
-├── diversified_hold.yaml
-├── pca_dispersion.yaml
-├── pivot_trend.yaml
 ├── propr_classic_1step.yaml
 ├── prop_firm_multi_factor.yaml
-└── ts_momentum.yaml
+└── residual_fip_multi_factor.yaml
 ```
 
 Guide détaillé des hyperparamètres : [`config/CONFIG_GUIDE.md`](config/CONFIG_GUIDE.md).
@@ -169,10 +176,10 @@ pytest -q
 Tests ciblés :
 ```bash
 # Validation du laboratoire VectorFlow
-pytest tests/test_daily_multi_factor.py tests/test_pca_dispersion.py tests/test_pivot_trend.py -q
+pytest tests/test_daily_multi_factor.py tests/test_residual_fip_multi_factor.py -q
 
 # Validation du moteur NautilusTrader & Live
-pytest tests/test_pca_sprinter_nautilus.py tests/test_propr_cppi_nautilus.py tests/test_nautilus_verification.py -q
+pytest tests/test_propr_cppi_nautilus.py tests/test_nautilus_verification.py tests/test_propr_executor.py -q
 
 # Validation du registre et de la résolution de configuration
 pytest tests/test_refactored_core.py -q
@@ -183,7 +190,9 @@ pytest tests/test_refactored_core.py -q
 ## Documentation de Référence
 
 - [`AGENTS.md`](AGENTS.md) — Règles fondamentales, invariants et protocole zéro fabrication.
-- [`docs/METHODOLOGY.md`](docs/METHODOLOGY.md) — Méthodologie quantitative et critères d'ablation.
+- [`METHODOLOGY.md`](METHODOLOGY.md) — Méthodologie quantitative, critères d'ablation et contrats d'implémentation (§8).
+- [`ARCHITECTURE_REVIEW.md`](ARCHITECTURE_REVIEW.md) — Revue d'architecture et état de la dette technique.
+- [`docs/RESEARCH_PRIMER.md`](docs/RESEARCH_PRIMER.md) — Primer générique de recherche quantitative (pipeline, signaux, sizing).
 - [`docs/NAUTILUS_NATIVE_ARCHITECTURE.md`](docs/NAUTILUS_NATIVE_ARCHITECTURE.md) — Spécification d'architecture native NautilusTrader & Hyperbot.
 - [`docs/QUANTITATIVE_AUDIT_REPORT.md`](docs/QUANTITATIVE_AUDIT_REPORT.md) — Rapport d'audit quantitatif et de robustesse.
 - [`docs/PROPFIRM_HYPERLIQUID_EXECUTION_SPEC.md`](docs/PROPFIRM_HYPERLIQUID_EXECUTION_SPEC.md) — Spécification d'exécution institutionnelle Hyperliquid.

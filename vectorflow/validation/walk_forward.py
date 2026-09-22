@@ -8,7 +8,7 @@ data-shape adapters so both forms walk forward identically.
 """
 
 from itertools import product
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Tuple
 import numpy as np
 import pandas as pd
 import vectorbt as vbt

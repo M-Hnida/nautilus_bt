@@ -11,6 +11,7 @@ Rigorous quantitative stress-test suite subjecting prop firm strategies to:
    - Combined Severe Crisis Shock (Half-edge + 2x friction + 1.25x vol)
 3. 2,000-Path Politis & Romano Stationary Block Bootstrap under Absorbing Barriers.
 """
+# ruff: noqa: F841
 
 from __future__ import annotations
 
@@ -37,7 +38,6 @@ from vectorflow.validation.intraday_brackets import (
     simulate_bracket_execution,
     bootstrap_day_paths,
     dynamic_gear_barrier_outcomes,
-    bootstrap_barrier_outcomes,
 )
 
 SYMBOLS: List[str] = [
@@ -157,7 +157,7 @@ def main():
     worst_unit_date = str(base_sim.day_index[int(np.argmin(base_sim.unit_intraday_paths.min(axis=1)))].date())
 
     section(f"1. HISTORICAL CRISIS EVENT REPLAY (At Gear Cap g = {gear_cap:.2f})")
-    print(f"  Auditing behavior across historical liquidation events in the dataset:\n")
+    print("  Auditing behavior across historical liquidation events in the dataset:\n")
     print(f"  {'Crisis Event':<28} {'Worst Day Date':>14} {'Geared Worst Dip':>18} {'Cum PnL':>11} {'Breach?':>10}")
     print("  " + "-" * (WIDTH - 4))
 

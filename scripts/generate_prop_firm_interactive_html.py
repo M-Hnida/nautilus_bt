@@ -8,11 +8,10 @@ Visualizes:
 3. Daily Returns (%) with -5.0% Daily Loss Limit & Single-Day Consistency Limit
 4. Dynamic 10-Asset Allocations Over Time (BTC, ETH, SOL, DOGE, AVAX, NEAR, LINK, BNB, ADA, APT)
 """
+# ruff: noqa: F841
 
 from pathlib import Path
 import shutil
-import numpy as np
-import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 

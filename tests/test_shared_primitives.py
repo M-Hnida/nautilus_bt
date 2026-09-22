@@ -283,12 +283,11 @@ def test_no_script_reads_the_funding_csv_directly():
 
 def test_per_script_loaders_are_thin_delegators():
     """The migrated scripts must keep a delegating wrapper, not a reimplementation."""
-    import vectorflow.core.data_loader as shared
 
     import importlib
 
     delegates = {
-        "scripts.audit_all_cash_mr_variants": "load_universe",
+        "scripts.research.audit_all_cash_mr_variants": "load_universe",
         "scripts.run_propr_cppi": "load_universe",
         "scripts.run_quantitative_validation": "load_universe_data",
         "scripts.plot_daily_multi_factor": "load_dataset",

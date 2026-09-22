@@ -1,5 +1,5 @@
 strategy: "prop_firm_multi_factor"
-description: "Daily Multi-Factor Perpetual Dispersion Strategy -- Propr Classic 1-Step ($25k) gear. Same signal pipeline as prop_firm_multi_factor.yaml, gross exposure calibrated against the exact Propr barrier pair (6% static floor + 3% equity daily loss) by scripts/run_propr_calibration.py."
+description: "Daily Multi-Factor Perpetual Dispersion Strategy -- Propr Classic 1-Step ($25k) gear. Same signal pipeline as prop_firm_multi_factor.yaml, gross exposure calibrated against the exact Propr barrier pair (6% static floor + 3% equity daily loss) by scripts/research/run_propr_calibration.py."
 
 csv_path:
   - "BTCUSDT_1h_futures_with_funding.csv"
@@ -69,7 +69,7 @@ parameters:
   #                            (28.1% under half-edge stress) -- REJECTED.
   #                            modeled ruin instead.
   #
-  # BREADTH EXPANSION -- TESTED AND REJECTED (scripts/run_propr_breadth.py,
+  # BREADTH EXPANSION -- TESTED AND REJECTED (scripts/research/run_propr_breadth.py,
   # artefacts plots/propr_classic_1step_breadth.{json,log.txt}): widening the
   # universe 10 -> 26 full-history Binance USDT perps (XRP, LTC, TRX, BCH,
   # DOT, UNI, ATOM, FIL, ARB, OP, AAVE, LDO, INJ, RUNE, SUI, SEI added;
@@ -82,7 +82,7 @@ parameters:
   # majors' per-asset IC. The 10-asset universe stands.
   #
   # Intraday brackets (stop-loss / trailing take-profit) are OFF: the bracket
-  # sweep in scripts/run_survival_calibration.py showed no bracket
+  # sweep in scripts/research/run_survival_calibration.py showed no bracket
   # configuration buys a higher survival exposure, so no bracket protection
   # is claimed. Funding cash flows are excluded (measured tilt -25.69% over
   # 1095 days / ~3.00y, i.e. -9.43% annualized, at unit gross scale g=1 via
@@ -128,8 +128,25 @@ parameters:
   initial_cash: 25000.0          # Propr Classic 1-Step $25k account
   fee_rate: 0.00055
   slippage: 0.0001
-  use_intraday_barriers: true   # daily runner attaches the hourly bracket sim (3% touch audit)
-  use_funding: false            # funding excluded (conservative: measured tilt is positive)
+  use_intraday_barriers: true   # hourly bracket sim: barrier-touch audit + bootstrap first-passage
+  # Bracket protection is OFF by decision (the sweep note above). It is declared explicitly as
+  # null because the strategy used to hardcode 4.0% stop / 2.0% trailing, which contradicted
+  # this config: the committed audit was measured UNBRACKETED. An absent key would restore that
+  # contradictory default, so the decision is now stated where it is consumable.
+  bracket_stop_loss_pct: null
+  bracket_trailing_take_profit_pct: null
+  bracket_cascade_range_threshold: null
+  use_funding: true             # WAS a no-op until 2026-09-19 (read as a kwarg, not a config key). Now charged on the deployed notional.
+
+  # Advanced Quantitative Enhancements
+  use_nan_deadband: true         # VectorBT NaN hold semantics: cuts micro-rebalance churn on daily price drift
+  use_terminal_taper: false
+  terminal_taper_threshold_pct: 0.015
+  expected_win_return_pct: 0.015
+  terminal_gear_floor: 0.0
+  use_downside_jump_filter: false
+  djr_threshold: 0.65
+  djr_min_scale: 0.50
 
   universe:
     - "BTCUSDT"

@@ -5,9 +5,7 @@ Fetches historical 1h candles and 1h funding rate history without requiring an A
 """
 
 import time
-from pathlib import Path
-from typing import Optional, Tuple
-import numpy as np
+from typing import Optional
 import pandas as pd
 import requests
 

@@ -1,0 +1,590 @@
+[
+  {
+    "strategy": "adaptive_trend_reversion",
+    "config": {
+      "fee_rate": 0.00055,
+      "slippage": 0.0001,
+      "cost_bps_round_trip": 13.000000000000002,
+      "execution_lag_bars": "<unset -> helper default 1>",
+      "n_assets": 10
+    },
+    "net": {
+      "total_return_pct": 41.89428968850473,
+      "sharpe": 1.1365861125012766,
+      "max_drawdown_pct": 14.18512408736854,
+      "n_days": 1095,
+      "start": "2023-09-09",
+      "end": "2026-09-07"
+    },
+    "unfunded": {
+      "total_return_pct": 45.76274970262044,
+      "sharpe": 1.218874038117326,
+      "max_drawdown_pct": 13.7715732260367,
+      "n_days": 1095,
+      "start": "2023-09-09",
+      "end": "2026-09-07"
+    },
+    "gross": {
+      "total_return_pct": 54.596660745350945,
+      "sharpe": 1.3996110028666016,
+      "max_drawdown_pct": 12.8106531357533,
+      "n_days": 1095,
+      "start": "2023-09-09",
+      "end": "2026-09-07"
+    },
+    "fee_drag_pct": 8.833911042730506,
+    "funding_drag_pct": 3.868460014115712,
+    "total_cost_drag_pct": 12.702371056846218,
+    "funding_drag_pct_per_year": 1.290369881420789,
+    "annual_turnover_x": 30.237185133902287,
+    "orders_executed": 2609,
+    "latency": {
+      "baseline_sharpe": 1.1365861125012766,
+      "one_bar_delay_sharpe": 0.6556476587082107,
+      "latency_decay_ratio": 0.5768570031753527,
+      "robustness_horizon_bars": 2,
+      "decay_threshold": 0.7,
+      "worst_case_additional_delay_bars": 1,
+      "worst_case_sharpe": 0.6556476587082107,
+      "worst_case_decay_ratio": 0.5768570031753527,
+      "is_latency_robust": false,
+      "baseline_sharpe_standard_error": 0.5717864245235373,
+      "grid_min_sharpe": 0.557873197123667,
+      "grid_sharpe_spread": 0.5787129153776096,
+      "grid_sharpe_spread_in_se": 1.0121137728302032,
+      "is_monotonic_decay": false,
+      "lag_parameter_honored": true,
+      "evidence_quality": "INCONCLUSIVE_NOISE_DOMINATED",
+      "delay_sweep": [
+        {
+          "additional_delay_bars": 0,
+          "total_lag_bars": 1,
+          "sharpe_ratio": 1.1365861125012766,
+          "total_return": 0.41894289688504727,
+          "max_drawdown": 0.1418512408736865
+        },
+        {
+          "additional_delay_bars": 1,
+          "total_lag_bars": 2,
+          "sharpe_ratio": 0.6556476587082107,
+          "total_return": 0.21238290924082137,
+          "max_drawdown": 0.16057628861528556
+        },
+        {
+          "additional_delay_bars": 2,
+          "total_lag_bars": 3,
+          "sharpe_ratio": 0.8292388783510511,
+          "total_return": 0.2905739002091834,
+          "max_drawdown": 0.14516407830757935
+        },
+        {
+          "additional_delay_bars": 4,
+          "total_lag_bars": 5,
+          "sharpe_ratio": 0.8655641503489636,
+          "total_return": 0.3080342424797391,
+          "max_drawdown": 0.18747729423094583
+        },
+        {
+          "additional_delay_bars": 8,
+          "total_lag_bars": 9,
+          "sharpe_ratio": 0.557873197123667,
+          "total_return": 0.18499460769364529,
+          "max_drawdown": 0.17966604531414623
+        }
+      ]
+    },
+    "friction": {
+      "base_cost_bps": 6.500000000000001,
+      "annual_turnover": 30.237185133902287,
+      "breakeven_multiplier": null,
+      "breakeven_cost_bps": null,
+      "breakeven_reached": false,
+      "survives_2x_costs": true,
+      "friction_curve": [
+        {
+          "multiplier": 0.5,
+          "effective_cost_bps": 3.2500000000000004,
+          "net_sharpe": 1.0459961344809472,
+          "net_cagr": 0.1129339560626772,
+          "net_total_return": 0.3777979472761175
+        },
+        {
+          "multiplier": 1.0,
+          "effective_cost_bps": 6.500000000000001,
+          "net_sharpe": 0.9548863366707568,
+          "net_cagr": 0.10205347736753301,
+          "net_total_return": 0.33784501485639207
+        },
+        {
+          "multiplier": 1.5,
+          "effective_cost_bps": 9.750000000000002,
+          "net_sharpe": 0.8637765388605674,
+          "net_cagr": 0.09127908210040725,
+          "net_total_return": 0.2990495961772599
+        },
+        {
+          "multiplier": 2.0,
+          "effective_cost_bps": 13.000000000000002,
+          "net_sharpe": 0.772666741050377,
+          "net_cagr": 0.08060973877195177,
+          "net_total_return": 0.2613781856191144
+        },
+        {
+          "multiplier": 2.5,
+          "effective_cost_bps": 16.25,
+          "net_sharpe": 0.6815569432401872,
+          "net_cagr": 0.07004442589503856,
+          "net_total_return": 0.22479824656015746
+        },
+        {
+          "multiplier": 3.0,
+          "effective_cost_bps": 19.500000000000004,
+          "net_sharpe": 0.5904471454299973,
+          "net_cagr": 0.059582131888027856,
+          "net_total_return": 0.18927818337746394
+        }
+      ]
+    }
+  },
+  {
+    "strategy": "daily_multi_factor",
+    "config": {
+      "fee_rate": 0.0002,
+      "slippage": 0.0001,
+      "cost_bps_round_trip": 6.000000000000001,
+      "execution_lag_bars": "<unset -> helper default 1>",
+      "n_assets": 10
+    },
+    "net": {
+      "total_return_pct": 56.77054343241848,
+      "sharpe": 1.6192132788208926,
+      "max_drawdown_pct": 8.518565273038979,
+      "n_days": 1095,
+      "start": "2023-09-09",
+      "end": "2026-09-07"
+    },
+    "unfunded": {
+      "total_return_pct": 58.697584171734405,
+      "sharpe": 1.6607333651865872,
+      "max_drawdown_pct": 8.566508528036469,
+      "n_days": 1095,
+      "start": "2023-09-09",
+      "end": "2026-09-07"
+    },
+    "gross": {
+      "total_return_pct": 60.54807764042709,
+      "sharpe": 1.7011663225090674,
+      "max_drawdown_pct": 8.52880187388669,
+      "n_days": 1095,
+      "start": "2023-09-09",
+      "end": "2026-09-07"
+    },
+    "fee_drag_pct": 1.850493468692683,
+    "funding_drag_pct": 1.9270407393159275,
+    "total_cost_drag_pct": 3.7775342080086105,
+    "funding_drag_pct_per_year": 0.6427868767444224,
+    "annual_turnover_x": 12.876210381020623,
+    "orders_executed": 2632,
+    "latency": {
+      "baseline_sharpe": 1.6192132788208926,
+      "one_bar_delay_sharpe": 1.5349086749336303,
+      "latency_decay_ratio": 0.9479348366333478,
+      "robustness_horizon_bars": 2,
+      "decay_threshold": 0.7,
+      "worst_case_additional_delay_bars": 2,
+      "worst_case_sharpe": 1.345333280236864,
+      "worst_case_decay_ratio": 0.8308561310814673,
+      "is_latency_robust": true,
+      "baseline_sharpe_standard_error": 0.5722740602599533,
+      "grid_min_sharpe": 1.2632018044523339,
+      "grid_sharpe_spread": 0.35601147436855873,
+      "grid_sharpe_spread_in_se": 0.6220996181564509,
+      "is_monotonic_decay": true,
+      "lag_parameter_honored": true,
+      "evidence_quality": "INCONCLUSIVE_NOISE_DOMINATED",
+      "delay_sweep": [
+        {
+          "additional_delay_bars": 0,
+          "total_lag_bars": 1,
+          "sharpe_ratio": 1.6192132788208926,
+          "total_return": 0.5677054343241847,
+          "max_drawdown": 0.08518565273038985
+        },
+        {
+          "additional_delay_bars": 1,
+          "total_lag_bars": 2,
+          "sharpe_ratio": 1.5349086749336303,
+          "total_return": 0.534656521034848,
+          "max_drawdown": 0.07879326381822521
+        },
+        {
+          "additional_delay_bars": 2,
+          "total_lag_bars": 3,
+          "sharpe_ratio": 1.345333280236864,
+          "total_return": 0.47869091433447153,
+          "max_drawdown": 0.09437228534113475
+        },
+        {
+          "additional_delay_bars": 4,
+          "total_lag_bars": 5,
+          "sharpe_ratio": 1.2884807615744371,
+          "total_return": 0.4550833066249089,
+          "max_drawdown": 0.10406419831142061
+        },
+        {
+          "additional_delay_bars": 8,
+          "total_lag_bars": 9,
+          "sharpe_ratio": 1.2632018044523339,
+          "total_return": 0.4422774709568127,
+          "max_drawdown": 0.11160182635962658
+        }
+      ]
+    },
+    "friction": {
+      "base_cost_bps": 3.0000000000000004,
+      "annual_turnover": 12.876210381020623,
+      "breakeven_multiplier": null,
+      "breakeven_cost_bps": null,
+      "breakeven_reached": false,
+      "survives_2x_costs": true,
+      "friction_curve": [
+        {
+          "multiplier": 0.5,
+          "effective_cost_bps": 1.5000000000000002,
+          "net_sharpe": 1.5997276096334057,
+          "net_cagr": 0.15972172753306002,
+          "net_total_return": 0.5586659461186991
+        },
+        {
+          "multiplier": 1.0,
+          "effective_cost_bps": 3.0000000000000004,
+          "net_sharpe": 1.5795013902335209,
+          "net_cagr": 0.15748483922127932,
+          "net_total_return": 0.5496785328007714
+        },
+        {
+          "multiplier": 1.5,
+          "effective_cost_bps": 4.5,
+          "net_sharpe": 1.559275170833636,
+          "net_cagr": 0.15525225366242013,
+          "net_total_return": 0.5407428946492212
+        },
+        {
+          "multiplier": 2.0,
+          "effective_cost_bps": 6.000000000000001,
+          "net_sharpe": 1.5390489514337506,
+          "net_cagr": 0.15302396260261353,
+          "net_total_return": 0.5318587336661995
+        },
+        {
+          "multiplier": 2.5,
+          "effective_cost_bps": 7.5,
+          "net_sharpe": 1.5188227320338656,
+          "net_cagr": 0.15079995780378153,
+          "net_total_return": 0.5230257535674616
+        },
+        {
+          "multiplier": 3.0,
+          "effective_cost_bps": 9.0,
+          "net_sharpe": 1.4985965126339804,
+          "net_cagr": 0.14858023104364193,
+          "net_total_return": 0.5142436597726607
+        }
+      ]
+    }
+  },
+  {
+    "strategy": "prop_firm_multi_factor",
+    "config": {
+      "fee_rate": 0.00055,
+      "slippage": 0.0001,
+      "cost_bps_round_trip": 13.000000000000002,
+      "execution_lag_bars": "<unset -> helper default 1>",
+      "n_assets": 3
+    },
+    "net": {
+      "total_return_pct": 3.802682906139232,
+      "sharpe": 0.7586271345039044,
+      "max_drawdown_pct": 1.949825712390498,
+      "n_days": 1096,
+      "start": "2023-09-08",
+      "end": "2026-09-07"
+    },
+    "unfunded": {
+      "total_return_pct": 4.41410917383398,
+      "sharpe": 0.8755993160491641,
+      "max_drawdown_pct": 1.922182571608529,
+      "n_days": 1096,
+      "start": "2023-09-08",
+      "end": "2026-09-07"
+    },
+    "gross": {
+      "total_return_pct": 5.087529746499375,
+      "sharpe": 1.0052012456061332,
+      "max_drawdown_pct": 1.7562838898030952,
+      "n_days": 1096,
+      "start": "2023-09-08",
+      "end": "2026-09-07"
+    },
+    "fee_drag_pct": 0.6734205726653952,
+    "funding_drag_pct": 0.611426267694748,
+    "total_cost_drag_pct": 1.2848468403601432,
+    "funding_drag_pct_per_year": 0.20376226667473238,
+    "annual_turnover_x": 3.3024353122497847,
+    "orders_executed": 814,
+    "latency": {
+      "baseline_sharpe": 0.7586271345039044,
+      "one_bar_delay_sharpe": 0.521741039535185,
+      "latency_decay_ratio": 0.6877437093999698,
+      "robustness_horizon_bars": 2,
+      "decay_threshold": 0.7,
+      "worst_case_additional_delay_bars": 2,
+      "worst_case_sharpe": 0.4064649564883287,
+      "worst_case_decay_ratio": 0.5357901635750636,
+      "is_latency_robust": false,
+      "baseline_sharpe_standard_error": 0.5645412731315721,
+      "grid_min_sharpe": 0.22487766164903197,
+      "grid_sharpe_spread": 0.5337494728548724,
+      "grid_sharpe_spread_in_se": 0.945456954624603,
+      "is_monotonic_decay": false,
+      "lag_parameter_honored": true,
+      "evidence_quality": "INCONCLUSIVE_NOISE_DOMINATED",
+      "delay_sweep": [
+        {
+          "additional_delay_bars": 0,
+          "total_lag_bars": 1,
+          "sharpe_ratio": 0.7586271345039044,
+          "total_return": 0.03802682906139232,
+          "max_drawdown": 0.0194982571239042
+        },
+        {
+          "additional_delay_bars": 1,
+          "total_lag_bars": 2,
+          "sharpe_ratio": 0.521741039535185,
+          "total_return": 0.02636385096598426,
+          "max_drawdown": 0.02326080780597482
+        },
+        {
+          "additional_delay_bars": 2,
+          "total_lag_bars": 3,
+          "sharpe_ratio": 0.4064649564883287,
+          "total_return": 0.020754431448732014,
+          "max_drawdown": 0.027177291708192726
+        },
+        {
+          "additional_delay_bars": 4,
+          "total_lag_bars": 5,
+          "sharpe_ratio": 0.22487766164903197,
+          "total_return": 0.01071087943114768,
+          "max_drawdown": 0.034946266327843374
+        },
+        {
+          "additional_delay_bars": 8,
+          "total_lag_bars": 9,
+          "sharpe_ratio": 0.335106649622554,
+          "total_return": 0.016711816159147963,
+          "max_drawdown": 0.021332546477888452
+        }
+      ]
+    },
+    "friction": {
+      "base_cost_bps": 6.500000000000001,
+      "annual_turnover": 3.3024353122497847,
+      "breakeven_multiplier": null,
+      "breakeven_cost_bps": null,
+      "breakeven_reached": false,
+      "survives_2x_costs": true,
+      "friction_curve": [
+        {
+          "multiplier": 0.5,
+          "effective_cost_bps": 3.2500000000000004,
+          "net_sharpe": 0.6942545613102998,
+          "net_cagr": 0.011440758364274828,
+          "net_total_return": 0.034692275834792285
+        },
+        {
+          "multiplier": 1.0,
+          "effective_cost_bps": 6.500000000000001,
+          "net_sharpe": 0.6295353459874578,
+          "net_cagr": 0.010355801750721927,
+          "net_total_return": 0.031368424762512115
+        },
+        {
+          "multiplier": 1.5,
+          "effective_cost_bps": 9.750000000000002,
+          "net_sharpe": 0.5648161306646149,
+          "net_cagr": 0.009272005770086134,
+          "net_total_return": 0.028055241527368935
+        },
+        {
+          "multiplier": 2.0,
+          "effective_cost_bps": 13.000000000000002,
+          "net_sharpe": 0.5000969153417739,
+          "net_cagr": 0.008189369184289808,
+          "net_total_return": 0.02475269192265772
+        },
+        {
+          "multiplier": 2.5,
+          "effective_cost_bps": 16.25,
+          "net_sharpe": 0.43537770001893117,
+          "net_cagr": 0.007107890756392843,
+          "net_total_return": 0.021460741850710896
+        },
+        {
+          "multiplier": 3.0,
+          "effective_cost_bps": 19.500000000000004,
+          "net_sharpe": 0.37065848469608886,
+          "net_cagr": 0.006027569250866005,
+          "net_total_return": 0.018179357323387935
+        }
+      ]
+    }
+  },
+  {
+    "strategy": "residual_fip_multi_factor",
+    "config": {
+      "fee_rate": 0.00055,
+      "slippage": 0.0001,
+      "cost_bps_round_trip": 13.000000000000002,
+      "execution_lag_bars": 1,
+      "n_assets": 26
+    },
+    "net": {
+      "total_return_pct": 65.60358539291265,
+      "sharpe": 1.597134791158142,
+      "max_drawdown_pct": 8.036274399628066,
+      "n_days": 1095,
+      "start": "2023-09-09",
+      "end": "2026-09-07"
+    },
+    "unfunded": {
+      "total_return_pct": 66.7219818606718,
+      "sharpe": 1.6163854194653569,
+      "max_drawdown_pct": 8.241135358954402,
+      "n_days": 1095,
+      "start": "2023-09-09",
+      "end": "2026-09-07"
+    },
+    "gross": {
+      "total_return_pct": 79.17179089698611,
+      "sharpe": 1.8362796147403768,
+      "max_drawdown_pct": 7.071286060009315,
+      "n_days": 1095,
+      "start": "2023-09-09",
+      "end": "2026-09-07"
+    },
+    "fee_drag_pct": 12.449809036314306,
+    "funding_drag_pct": 1.1183964677591547,
+    "total_cost_drag_pct": 13.568205504073461,
+    "funding_drag_pct_per_year": 0.37305416424569066,
+    "annual_turnover_x": 37.29344323179214,
+    "orders_executed": 9330,
+    "latency": {
+      "baseline_sharpe": 1.597134791158142,
+      "one_bar_delay_sharpe": 1.312794682404826,
+      "latency_decay_ratio": 0.8219686213540371,
+      "robustness_horizon_bars": 2,
+      "decay_threshold": 0.7,
+      "worst_case_additional_delay_bars": 1,
+      "worst_case_sharpe": 1.312794682404826,
+      "worst_case_decay_ratio": 0.8219686213540371,
+      "is_latency_robust": true,
+      "baseline_sharpe_standard_error": 0.5461822283759898,
+      "grid_min_sharpe": 1.0895476108161943,
+      "grid_sharpe_spread": 0.8040303584148307,
+      "grid_sharpe_spread_in_se": 1.4720917610328017,
+      "is_monotonic_decay": false,
+      "lag_parameter_honored": true,
+      "evidence_quality": "INCONCLUSIVE_NOISE_DOMINATED",
+      "delay_sweep": [
+        {
+          "additional_delay_bars": 0,
+          "total_lag_bars": 1,
+          "sharpe_ratio": 1.597134791158142,
+          "total_return": 0.6560358539291264,
+          "max_drawdown": 0.08036274399627931
+        },
+        {
+          "additional_delay_bars": 1,
+          "total_lag_bars": 2,
+          "sharpe_ratio": 1.312794682404826,
+          "total_return": 0.4694380749160314,
+          "max_drawdown": 0.1176056029911188
+        },
+        {
+          "additional_delay_bars": 2,
+          "total_lag_bars": 3,
+          "sharpe_ratio": 1.893577969231025,
+          "total_return": 0.7528466915067495,
+          "max_drawdown": 0.06840204852901645
+        },
+        {
+          "additional_delay_bars": 4,
+          "total_lag_bars": 5,
+          "sharpe_ratio": 1.335530723215244,
+          "total_return": 0.4823180943394465,
+          "max_drawdown": 0.09510497761938132
+        },
+        {
+          "additional_delay_bars": 8,
+          "total_lag_bars": 9,
+          "sharpe_ratio": 1.0895476108161943,
+          "total_return": 0.3627473431363861,
+          "max_drawdown": 0.08961357634903497
+        }
+      ]
+    },
+    "friction": {
+      "base_cost_bps": 6.500000000000001,
+      "annual_turnover": 37.29344323179214,
+      "breakeven_multiplier": null,
+      "breakeven_cost_bps": null,
+      "breakeven_reached": false,
+      "survives_2x_costs": true,
+      "friction_curve": [
+        {
+          "multiplier": 0.5,
+          "effective_cost_bps": 3.2500000000000004,
+          "net_sharpe": 1.4867977066183988,
+          "net_cagr": 0.16917225458968477,
+          "net_total_return": 0.5970197236257377
+        },
+        {
+          "multiplier": 1.0,
+          "effective_cost_bps": 6.500000000000001,
+          "net_sharpe": 1.3757301694854942,
+          "net_cagr": 0.15509251913457667,
+          "net_total_return": 0.5401048966124176
+        },
+        {
+          "multiplier": 1.5,
+          "effective_cost_bps": 9.750000000000002,
+          "net_sharpe": 1.2646626323525891,
+          "net_cagr": 0.14118187998568388,
+          "net_total_return": 0.485216620788012
+        },
+        {
+          "multiplier": 2.0,
+          "effective_cost_bps": 13.000000000000002,
+          "net_sharpe": 1.1535950952196847,
+          "net_cagr": 0.12743831182088372,
+          "net_total_return": 0.43228280094593674
+        },
+        {
+          "multiplier": 2.5,
+          "effective_cost_bps": 16.25,
+          "net_sharpe": 1.0425275580867799,
+          "net_cagr": 0.11385981350998153,
+          "net_total_return": 0.3812339044244275
+        },
+        {
+          "multiplier": 3.0,
+          "effective_cost_bps": 19.500000000000004,
+          "net_sharpe": 0.9314600209538747,
+          "net_cagr": 0.10044440782661157,
+          "net_total_return": 0.3320028701045148
+        }
+      ]
+    }
+  }
+]

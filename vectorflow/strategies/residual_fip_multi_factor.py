@@ -24,15 +24,13 @@ Key Academic Foundations:
    floor: g_t = min(m * (E_t - floor) / E_t, gear_cap).
 """
 
-from typing import Any, Dict, Optional, Tuple, Union
+from typing import Any, Dict, Optional, Union
 import numpy as np
 import pandas as pd
 import vectorbt as vbt
 
+from vectorflow.core.execution_lag import apply_execution_lag
 from vectorflow.strategies.daily_multi_factor import (
-    DEFAULT_CRISIS_PROBABILITY_THRESHOLD,
-    DEFAULT_EXECUTION_LAG_BARS,
-    DEFAULT_MAX_ASSET_WEIGHT,
     DEFAULT_SLIGHT_FEE,
     DEFAULT_SLIGHT_SLIPPAGE,
     DEFAULT_TARGET_VOL,
@@ -41,7 +39,14 @@ from vectorflow.strategies.daily_multi_factor import (
     compute_target_allocations,
     apply_tolerance_band,
 )
-from vectorflow.validation.funding_ledger import compute_funding_pnl
+from vectorflow.core.cppi import compute_cppi_gear
+from vectorflow.core.data_loader import resample_panels
+from vectorflow.core.indicators import (
+    apply_inertia_deadband,
+    compute_downside_jump_ratio,
+    compute_djr_scale,
+)
+from vectorflow.validation.funding_ledger import funding_adjusted_closes
 
 # =====================================================================
 # Constants & Risk Parameters
@@ -73,6 +78,17 @@ DEFAULT_USE_ORTHOGONAL_BEAR_SLEEVE: bool = True
 DEFAULT_BEAR_SLEEVE_SCALE: float = 0.04
 DEFAULT_KALMAN_PROCESS_NOISE: float = 1e-4
 DEFAULT_KALMAN_MEASUREMENT_NOISE: float = 1e-2
+
+# Advanced quantitative enhancement defaults (Rule 7: default-off in YAMLs)
+DEFAULT_USE_NAN_DEADBAND: bool = False
+DEFAULT_USE_TERMINAL_TAPER: bool = False
+DEFAULT_TERMINAL_TAPER_THRESHOLD_PCT: float = 0.015
+DEFAULT_EXPECTED_WIN_RETURN_PCT: float = 0.015
+DEFAULT_TERMINAL_GEAR_FLOOR: float = 0.0
+DEFAULT_USE_DOWNSIDE_JUMP_FILTER: bool = False
+DEFAULT_DJR_THRESHOLD: float = 0.65
+DEFAULT_DJR_MIN_SCALE: float = 0.50
+DEFAULT_DJR_WINDOW: int = 5
 
 
 def compute_residual_momentum_rank(
@@ -197,6 +213,12 @@ def compute_residual_fip_scores(
         use_dynamic_ic=params.get("use_dynamic_ic", True),
         ic_lookback_days=params.get("ic_lookback_days", 30),
         disabled_factors=params.get("disabled_factors"),
+        momentum_spec=str(params.get("momentum_spec", "legacy")),
+        slope_window=int(params.get("slope_window", 20)),
+        use_funding_slope=bool(params.get("use_funding_slope", False)),
+        funding_slope_short=int(params.get("funding_slope_short", 3)),
+        funding_slope_long=int(params.get("funding_slope_long", 30)),
+        forecast_cap=params.get("forecast_cap", None),
     )
 
     # 2. Residual Momentum
@@ -404,9 +426,15 @@ def compute_propr_cppi_allocations(
     unit_allocations = compute_residual_fip_allocations(closes, volumes, fundings, params)
     latest_unit_weights = unit_allocations.iloc[-1].to_dict()
 
-    cushion = max(current_equity - static_floor, 0.0)
-    cushion_ratio = cushion / max(current_equity, 1e-12)
-    dynamic_gear = min(gear_cap, cushion_multiplier * cushion_ratio)
+    # Canonical CPPI gear (vectorflow.core.cppi); overlays driven by params.
+    dynamic_gear = compute_cppi_gear(
+        current_equity=current_equity,
+        static_floor=static_floor,
+        cushion_multiplier=cushion_multiplier,
+        gear_cap=gear_cap,
+        params=params,
+        closes=closes,
+    )
 
     return {sym: float(w * dynamic_gear) for sym, w in latest_unit_weights.items()}
 
@@ -414,7 +442,8 @@ def compute_propr_cppi_allocations(
 def create_portfolio(
     data: Union[pd.DataFrame, Dict[str, pd.DataFrame]],
     params: Optional[Dict[str, Any]] = None,
-    use_funding: bool = False,
+    use_intraday_barriers: bool = False,
+    hourly_data: Optional[Dict[str, pd.DataFrame]] = None,
     **kwargs: Any,
 ) -> vbt.Portfolio:
     """
@@ -424,18 +453,41 @@ def create_portfolio(
     if params is None:
         params = {}
 
+    if hourly_data is None and isinstance(data, dict):
+        hourly_data = data
+
     initial_cash = float(params.get("initial_cash", DEFAULT_PROP_CAPITAL))
     static_floor = float(params.get("static_floor", DEFAULT_STATIC_FLOOR))
     cushion_multiplier = float(params.get("cushion_multiplier", DEFAULT_CPPI_CUSHION_MULTIPLIER))
     gear_cap = float(params.get("gear_cap", DEFAULT_CPPI_GEAR_CAP))
     fee_rate = float(params.get("fee_rate", DEFAULT_SLIGHT_FEE))
     slippage_rate = float(params.get("slippage", DEFAULT_SLIGHT_SLIPPAGE))
-    execution_lag_bars = int(params.get("execution_lag_bars", DEFAULT_EXECUTION_LAG_BARS))
+    use_funding = bool(params.get("use_funding", True))
     use_cppi = bool(params.get("use_cppi", True))
     timeframe = str(params.get("timeframe", "1D")).upper()
 
-    closes, volumes, fundings = extract_resampled_series(data, timeframe=timeframe)
+    panels = resample_panels(data, timeframe=timeframe)
+    closes, volumes, fundings = panels["close"], panels["volume"], panels["funding"]
+    opens = panels["open"]
     unit_allocations = compute_residual_fip_allocations(closes, volumes, fundings, params)
+
+    use_downside_jump_filter = bool(params.get("use_downside_jump_filter", False))
+    if use_downside_jump_filter and hourly_data is not None:
+        djr_threshold = float(params.get("djr_threshold", DEFAULT_DJR_THRESHOLD))
+        djr_min_scale = float(params.get("djr_min_scale", DEFAULT_DJR_MIN_SCALE))
+        djr_window = int(params.get("djr_window", DEFAULT_DJR_WINDOW))
+        djr_series = compute_downside_jump_ratio(
+            hourly_df_dict=hourly_data,
+            daily_index=closes.index,
+            weights=unit_allocations,
+            window_days=djr_window,
+        )
+        djr_scale = compute_djr_scale(
+            djr_series,
+            threshold=djr_threshold,
+            min_scale=djr_min_scale,
+        )
+        unit_allocations = unit_allocations.mul(djr_scale, axis=0)
 
     n_bars, n_assets = closes.shape
     asset_returns = closes.pct_change().fillna(0.0)
@@ -443,16 +495,38 @@ def create_portfolio(
     if use_cppi:
         cppi_weights = np.zeros((n_bars, n_assets), dtype=np.float64)
         running_equity = initial_cash
+        min_order_notional = float(params.get("min_order_notional", 5.0))  # $5 Bybit min order notional (Rule 8)
 
         for t in range(n_bars):
-            cushion = max(running_equity - static_floor, 0.0)
-            cushion_ratio = cushion / max(running_equity, 1e-12)
-            dynamic_gear = min(gear_cap, cushion_multiplier * cushion_ratio)
-            cppi_weights[t] = unit_allocations.iloc[t].to_numpy(dtype=np.float64) * dynamic_gear
-
             if t > 0:
-                step_unit_return = float((unit_allocations.iloc[t - 1].values * asset_returns.iloc[t].values).sum())
-                running_equity *= max(1.0 + dynamic_gear * step_unit_return, 0.0)
+                # 1. Realize price returns from bar t-1 positions held into bar t
+                step_unit_return = float((cppi_weights[t - 1] * asset_returns.iloc[t].values).sum())
+                running_equity *= max(1.0 + step_unit_return, 0.0)
+
+                # 2. Settle perpetual funding cash debits/credits directly on equity cushion (Rule 8)
+                # Long (w > 0) pays positive funding rate; short receives.
+                if use_funding:
+                    step_funding_cost = float((cppi_weights[t - 1] * fundings.iloc[t].values).sum()) * running_equity
+                    running_equity -= step_funding_cost
+                    running_equity = max(running_equity, 1.0)
+
+            # 3. Compute dynamic gear at bar t from updated net-liq equity
+            dynamic_gear = compute_cppi_gear(
+                current_equity=running_equity,
+                static_floor=static_floor,
+                cushion_multiplier=cushion_multiplier,
+                gear_cap=gear_cap,
+                params=params,
+                closes=closes.iloc[: t + 1],
+            )
+            raw_target_weights = unit_allocations.iloc[t].to_numpy(dtype=np.float64) * dynamic_gear
+
+            # 4. Filter sub-notional dust orders below exchange minimum ($5 Bybit limit)
+            if min_order_notional > 0 and running_equity > 0:
+                min_weight = min_order_notional / running_equity
+                raw_target_weights = np.where(np.abs(raw_target_weights) < min_weight, 0.0, raw_target_weights)
+
+            cppi_weights[t] = raw_target_weights
 
         scaled_allocations = pd.DataFrame(cppi_weights, index=closes.index, columns=closes.columns)
     else:
@@ -460,10 +534,25 @@ def create_portfolio(
         scaled_allocations = unit_allocations * gross_scale
 
     # Causal lag: decisions at bar t-1 executed at bar t
-    executed_allocations = scaled_allocations.shift(execution_lag_bars).fillna(0.0)
+    executed_allocations = apply_execution_lag(scaled_allocations, params)
+
+    use_nan_deadband = bool(params.get("use_nan_deadband", False))
+    rebalance_tolerance = float(params.get("rebalance_tolerance", DEFAULT_REBALANCE_TOLERANCE))
+    if use_nan_deadband:
+        executed_allocations = apply_inertia_deadband(
+            executed_allocations,
+            tolerance=rebalance_tolerance,
+            mask_inactive=True,
+        )
+
+    # Perpetual funding is a real cost on the DEPLOYED notional, so it is charged
+    # through the price series handed to the engine: the reported equity is net of
+    # carry, and shorts receive it automatically. Signals above stay on RAW closes.
+    execution_closes = funding_adjusted_closes(closes, fundings) if use_funding else closes
 
     portfolio = vbt.Portfolio.from_orders(
-        close=closes,
+        close=execution_closes,
+        price=opens,
         size=executed_allocations,
         size_type="targetpercent",
         fees=fee_rate,
@@ -474,13 +563,19 @@ def create_portfolio(
         **kwargs,
     )
 
-    if use_funding:
-        try:
-            funding_pnl_series, _ = compute_funding_pnl(unit_allocations, fundings)
-            portfolio._funding_pnl = funding_pnl_series  # type: ignore[attr-defined]
-        except (ValueError, KeyError, TypeError):
-            portfolio._funding_pnl = None  # type: ignore[attr-defined]
-    else:
-        portfolio._funding_pnl = None  # type: ignore[attr-defined]
+    # Optional intraday bracket audit / stop-loss simulation on the hourly path.
+    # Reuses the shared primitive so residual_fip does not duplicate the bracket block
+    # that prop_firm_multi_factor carries.
+    if use_intraday_barriers and hourly_data is not None:
+        from vectorflow.validation.intraday_brackets import attach_barrier_diagnostics
+
+        attach_barrier_diagnostics(
+            portfolio,
+            hourly_data,
+            params,
+            fee_rate=fee_rate,
+            slippage_rate=slippage_rate,
+            execution_lag_days=int(params.get("execution_lag_bars", 1)),
+        )
 
     return portfolio

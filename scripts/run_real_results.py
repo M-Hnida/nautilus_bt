@@ -5,7 +5,6 @@ Evaluates on 3 full years of real Binance USD-M Futures data (2023 - 2026).
 """
 
 import numpy as np
-import pandas as pd
 import vectorbt as vbt
 
 from vectorflow.core.data_loader import load_symbol as _load_symbol

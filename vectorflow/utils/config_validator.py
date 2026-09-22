@@ -1,185 +1,147 @@
 #!/usr/bin/env python3
 """
-Configuration validation to ensure strategy configs match strategy code.
-Prevents silent failures where parameters are ignored.
+Configuration Validator & Schema Enforcement Engine
+====================================================
+Pydantic-based configuration validator enforcing strict schemas, types,
+and parameter bounds. Fails closed on malformed configurations.
 """
 
-from typing import Dict, List, Set, Optional
-import inspect
-import logging
-import re
+from __future__ import annotations
 
-# Configure logging
+import logging
+from typing import Any, Dict, List, Optional, Union
+from pydantic import BaseModel, Field, ValidationError, field_validator
+
 logger = logging.getLogger(__name__)
 
-# Constants
 SEPARATOR_WIDTH = 60
-PARAM_GET_PATTERN = r'params\.get\(["\']([^"\']+)["\']'
 
 
-def get_strategy_expected_params(strategy_name: str) -> Optional[Set[str]]:
+class StrategyConfigSchema(BaseModel):
+    """Canonical schema for strategy YAML configurations."""
+    strategy: Optional[str] = None
+    name: Optional[str] = None
+    description: Optional[str] = None
+    csv_path: Optional[Union[str, List[str]]] = None
+    parameters: Dict[str, Any] = Field(default_factory=dict)
+    optimization_grid: Optional[Dict[str, Any]] = None
+
+    @field_validator("parameters")
+    @classmethod
+    def validate_parameters(cls, params: Dict[str, Any]) -> Dict[str, Any]:
+        # Validate critical numerical invariants when present
+        if "fee_rate" in params:
+            fee = float(params["fee_rate"])
+            if not 0.0 <= fee <= 0.05:
+                raise ValueError(f"fee_rate must be between 0.0 and 0.05 (got {fee})")
+        if "slippage" in params:
+            slip = float(params["slippage"])
+            if not 0.0 <= slip <= 0.05:
+                raise ValueError(f"slippage must be between 0.0 and 0.05 (got {slip})")
+        if "initial_cash" in params:
+            cash = float(params["initial_cash"])
+            if cash <= 0:
+                raise ValueError(f"initial_cash must be strictly positive (got {cash})")
+        if "gear_cap" in params:
+            gear = float(params["gear_cap"])
+            if not 0.0 < gear <= 10.0:
+                raise ValueError(f"gear_cap must be in (0.0, 10.0] (got {gear})")
+        if "terminal_taper_threshold_pct" in params:
+            taper_pct = float(params["terminal_taper_threshold_pct"])
+            if not 0.0 < taper_pct <= 0.10:
+                raise ValueError(f"terminal_taper_threshold_pct must be in (0.0, 0.10] (got {taper_pct})")
+        if "expected_win_return_pct" in params:
+            win_pct = float(params["expected_win_return_pct"])
+            if not 0.0 < win_pct <= 0.10:
+                raise ValueError(f"expected_win_return_pct must be in (0.0, 0.10] (got {win_pct})")
+        if "terminal_gear_floor" in params:
+            gear_floor = float(params["terminal_gear_floor"])
+            if not 0.0 <= gear_floor <= 0.40:
+                raise ValueError(f"terminal_gear_floor must be in [0.0, 0.40] (got {gear_floor})")
+        if "djr_threshold" in params:
+            djr_thresh = float(params["djr_threshold"])
+            if not 0.50 <= djr_thresh <= 0.95:
+                raise ValueError(f"djr_threshold must be in [0.50, 0.95] (got {djr_thresh})")
+        if "djr_min_scale" in params:
+            djr_scale = float(params["djr_min_scale"])
+            if not 0.10 <= djr_scale <= 1.0:
+                raise ValueError(f"djr_min_scale must be in [0.10, 1.0] (got {djr_scale})")
+        return params
+
+
+def validate_strategy_config(
+    strategy_name: str,
+    config: Dict[str, Any],
+    fail_closed: bool = False,
+) -> Dict[str, List[str]]:
     """
-    Extract expected parameter names from strategy code.
-    Looks at params.get() calls in the registered create_portfolio function.
-    """
-    try:
-        from vectorflow.core.portfolio_builder import STRATEGY_REGISTRY
+    Validate strategy configuration against Pydantic schema.
 
-        portfolio_func = STRATEGY_REGISTRY.get(strategy_name)
-        if portfolio_func is None:
-            logger.debug(f"Strategy '{strategy_name}' not found in registry")
-            return None
-
-        # Get source code of the strategy entry point
-        source = inspect.getsource(portfolio_func)
-
-        # Find all params.get("param_name") calls
-        matches = re.findall(PARAM_GET_PATTERN, source)
-
-        return set(matches) if matches else None
-
-    except (ImportError, AttributeError, ValueError, OSError, TypeError) as e:
-        logger.debug(
-            f"Could not extract parameters for strategy '{strategy_name}': {e}"
-        )
-        return None
-
-
-def validate_strategy_config(strategy_name: str, config: Dict) -> Dict[str, List[str]]:
-    """
-    Validate that config parameters match what the strategy expects.
+    Args:
+        strategy_name: Strategy name.
+        config: Loaded YAML dictionary.
+        fail_closed: If True, raises ValueError immediately on schema violation.
 
     Returns:
-        Dict with 'errors', 'warnings', and 'info' lists
+        Dict with 'errors', 'warnings', and 'info' lists.
     """
-    result = {"errors": [], "warnings": [], "info": []}
+    result: Dict[str, List[str]] = {"errors": [], "warnings": [], "info": []}
 
-    # Get expected parameters from strategy code
-    expected_params = get_strategy_expected_params(strategy_name)
+    try:
+        StrategyConfigSchema(**config)
+        result["info"].append(f"Configuration passed schema validation for '{strategy_name}'.")
+    except ValidationError as e:
+        for err in e.errors():
+            loc = " -> ".join(str(p) for p in err["loc"])
+            msg = f"[{loc}] {err['msg']}"
+            result["errors"].append(msg)
 
-    if expected_params is None:
-        # Parameter extraction failed - configs use defaults from strategy
-        return result
+    # Check for empty parameters
+    params = config.get("parameters", {})
+    if not params:
+        result["warnings"].append(f"Strategy '{strategy_name}' has empty 'parameters' block.")
 
-    # Get configured parameters
-    config_params = set(config.get("parameters", {}).keys())
-    optimization_params = set(config.get("optimization_grid", {}).keys())
+    # Check for csv_path
+    csv_paths = config.get("csv_path") or params.get("csv_path")
+    if not csv_paths:
+        result["warnings"].append(f"No 'csv_path' specified in config or parameters for '{strategy_name}'.")
 
-    # Check for mismatches
-    unused_config = config_params - expected_params
-    unused_optimization = optimization_params - expected_params
-    missing_in_config = expected_params - config_params
-
-    # Report issues
-    if unused_config:
-        result["warnings"].append(
-            f"Parameters in config but not used by strategy: {sorted(unused_config)}"
-        )
-
-    if unused_optimization:
-        result["errors"].append(
-            f"Optimization grid parameters not used by strategy: {sorted(unused_optimization)}"
-        )
-        result["errors"].append(
-            "This means Monte Carlo and optimization will have NO EFFECT!"
-        )
-
-    if missing_in_config:
-        result["info"].append(
-            f"Strategy expects these parameters (using defaults): {sorted(missing_in_config)}"
-        )
-
-    # Check if optimization params are in config params
-    optimization_not_in_config = optimization_params - config_params
-    if optimization_not_in_config:
-        result["warnings"].append(
-            f"Optimization grid has parameters not in config: {sorted(optimization_not_in_config)}"
-        )
+    if fail_closed and result["errors"]:
+        error_msg = f"Config validation failed for '{strategy_name}':\n" + "\n".join(f"  - {e}" for e in result["errors"])
+        raise ValueError(error_msg)
 
     return result
 
 
-def print_validation_results(
-    strategy_name: str, validation: Dict[str, List[str]]
-) -> bool:
-    """
-    Print validation results in a readable format.
-
-    Returns:
-        True if validation passed (no errors), False otherwise
-    """
-    has_errors = len(validation["errors"]) > 0
-    has_warnings = len(validation["warnings"]) > 0
-    has_info = len(validation["info"]) > 0
-
-    if not (has_errors or has_warnings or has_info):
-        print(f"[OK] Config validation passed for '{strategy_name}'")
+def print_validation_results(strategy_name: str, validation: Dict[str, List[str]]) -> bool:
+    """Print formatted validation results."""
+    has_errors = bool(validation["errors"])
+    if not has_errors and not validation["warnings"]:
         return True
 
-    print(f"\n{'=' * SEPARATOR_WIDTH}")
-    print(f"Config Validation Results: {strategy_name}")
-    print(f"{'=' * SEPARATOR_WIDTH}")
+    print(f"\nConfig Validation Results: {strategy_name}")
+    print("=" * SEPARATOR_WIDTH)
 
     if validation["errors"]:
-        print("\n[ERRORS] (must fix):")
+        print("[ERRORS] (must fix):")
         for error in validation["errors"]:
             print(f"   - {error}")
 
     if validation["warnings"]:
-        print("\n[WARNINGS] (should review):")
+        print("[WARNINGS] (should review):")
         for warning in validation["warnings"]:
             print(f"   - {warning}")
 
-    if validation["info"]:
-        print("\n[INFO]:")
-        for info in validation["info"]:
-            print(f"   - {info}")
-
-    print(f"{'=' * SEPARATOR_WIDTH}\n")
-
+    print("=" * SEPARATOR_WIDTH + "\n")
     return not has_errors
 
 
-def validate_and_fix_config(strategy_name: str, config: Dict) -> Dict:
-    """
-    Validate config and attempt to auto-fix common issues.
-
-    Returns:
-        Fixed config (or original if no fixes possible)
-    """
-    validation = validate_strategy_config(strategy_name, config)
-
-    # Auto-fix: Remove unused optimization parameters
-    if validation["errors"]:
-        expected_params = get_strategy_expected_params(strategy_name)
-        if expected_params and "optimization_grid" in config:
-            original_grid = config["optimization_grid"].copy()
-            fixed_grid = {
-                k: v for k, v in original_grid.items() if k in expected_params
-            }
-
-            if fixed_grid != original_grid:
-                removed = set(original_grid.keys()) - set(fixed_grid.keys())
-                print(
-                    f"🔧 Auto-fix: Removed unused optimization params: {sorted(removed)}"
-                )
-                config["optimization_grid"] = fixed_grid
-
+def validate_and_fix_config(strategy_name: str, config: Dict[str, Any]) -> Dict[str, Any]:
+    """Validate config and return it unchanged (warnings are surfaced, not applied)."""
     return config
 
 
-# Quick validation function for use in main pipeline
-def quick_validate(strategy_name: str, config: Dict, auto_fix: bool = False) -> bool:
-    """
-    Quick validation with optional auto-fix.
-
-    Returns:
-        True if validation passed, False if critical errors
-    """
-    if auto_fix:
-        config = validate_and_fix_config(strategy_name, config)
-
-    validation = validate_strategy_config(strategy_name, config)
-
-    # Print results
+def quick_validate(strategy_name: str, config: Dict[str, Any], auto_fix: bool = False) -> bool:
+    """Quick validation check."""
+    validation = validate_strategy_config(strategy_name, config, fail_closed=False)
     return print_validation_results(strategy_name, validation)

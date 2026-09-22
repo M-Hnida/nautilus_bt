@@ -18,22 +18,24 @@ import argparse
 import json
 import logging
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Optional
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
-from hyperbot.strategies.pca_sprinter import (
-    DEFAULT_INITIAL_CAPITAL,
-    DEFAULT_STATIC_FLOOR,
-    DEFAULT_TARGET_PROFIT_HALT,
-    DEFAULT_GEAR_CAP,
-    DEFAULT_DAILY_LOSS_LIMIT_BPS,
+from hyperbot.backtest.cppi_harness import (
+    PROPR_CAPITAL,
+    PROPR_STATIC_FLOOR,
+    PROPR_TARGET_EQUITY,
+    VENUE_STR,
 )
-from hyperbot.backtest.pca_backtest import run_nautilus_sprinter_backtest
-from vectorflow.core.paths import PLOTS_DIRECTORY
+from hyperbot.backtest.propr_backtest import run_propr_nautilus_backtest
+from hyperbot.backtest.residual_fip_backtest import run_residual_fip_nautilus_backtest
+from vectorflow.core.cppi import DEFAULT_GEAR_CAP
+from vectorflow.utils.stats import annualized_sharpe, annualized_sortino
 from vectorflow.validation.quant_validator import (
+    block_sign_flip_null,
     estimate_optimal_block_length,
     stationary_block_resample,
     run_bootstrap_monte_carlo,
@@ -50,7 +52,7 @@ DEFAULT_SEED: int = 42
 DEFAULT_OUTPUT_HTML: str = "plots/nautilus_verification_dashboard.html"
 
 
-def calculate_performance_metrics(equity_series: pd.Series, initial_capital: float = DEFAULT_INITIAL_CAPITAL) -> Dict[str, float]:
+def calculate_performance_metrics(equity_series: pd.Series, initial_capital: float = PROPR_CAPITAL) -> Dict[str, float]:
     """Calculate institutional risk and return metrics from a continuous equity series."""
     if equity_series.empty:
         raise ValueError("Equity series is empty, cannot calculate metrics.")
@@ -72,13 +74,9 @@ def calculate_performance_metrics(equity_series: pd.Series, initial_capital: flo
 
     cagr = float((ending_equity / initial_capital) ** (1.0 / max(years, 0.01)) - 1.0) if ending_equity > 0 else -1.0
 
-    ret_mean = float(daily_returns.mean()) if len(daily_returns) > 0 else 0.0
-    ret_std = float(daily_returns.std()) if len(daily_returns) > 0 else 1e-9
-    sharpe = float((ret_mean / (ret_std + 1e-9)) * np.sqrt(365.25))
-
-    downside = daily_returns[daily_returns < 0.0]
-    downside_std = float(downside.std()) if len(downside) > 1 else ret_std
-    sortino = float((ret_mean / (downside_std + 1e-9)) * np.sqrt(365.25))
+    # Same canonical estimators as vectorflow.validation (pandas ddof=1 convention).
+    sharpe = annualized_sharpe(daily_returns, ddof=1)
+    sortino = annualized_sortino(daily_returns, ddof=1)
 
     calmar = float(cagr / max_drawdown) if max_drawdown > 0 else 0.0
 
@@ -119,23 +117,10 @@ def run_block_sign_flip_null_test(
 
     rng = np.random.default_rng(seed)
     mean_block_length = float(np.clip(estimate_optimal_block_length(clean_returns), 1.0, float(n_bars)))
-    success_p = 1.0 / max(mean_block_length, 1.0)
 
-    actual_sharpe = float((np.mean(clean_returns) / (np.std(clean_returns) + 1e-9)) * np.sqrt(365.25))
-
-    null_sharpes = np.empty(n_simulations, dtype=np.float64)
-    for i in range(n_simulations):
-        signs = np.empty(n_bars, dtype=np.float64)
-        pos = 0
-        while pos < n_bars:
-            take = int(min(rng.geometric(success_p), n_bars - pos))
-            signs[pos:pos + take] = rng.choice([-1.0, 1.0])
-            pos += take
-
-        flipped = clean_returns * signs
-        f_mean = float(np.mean(flipped))
-        f_std = float(np.std(flipped))
-        null_sharpes[i] = float((f_mean / (f_std + 1e-9)) * np.sqrt(365.25))
+    actual_sharpe = annualized_sharpe(clean_returns, ddof=0)
+    # Identical null to vectorflow.validation.quant_validator (single implementation).
+    null_sharpes = block_sign_flip_null(clean_returns, n_simulations, mean_block_length, rng)
 
     empirical_p_value = float(np.mean(null_sharpes >= actual_sharpe))
     is_significant = bool(empirical_p_value <= 0.05)
@@ -161,7 +146,7 @@ run_block_permutation_test = run_block_sign_flip_null_test
 def run_chronological_oos_evaluation(
     daily_equity: pd.Series,
     oos_ratio: float = DEFAULT_OOS_RATIO,
-    initial_capital: float = DEFAULT_INITIAL_CAPITAL,
+    initial_capital: float = PROPR_CAPITAL,
 ) -> Dict[str, Any]:
     """
     Chronological In-Sample (IS: 70%) vs Out-of-Sample (OOS: 30%) split.
@@ -204,13 +189,13 @@ def run_chronological_oos_evaluation(
 
 def generate_verification_dashboard(
     continuous_equity: pd.Series,
-    sprint_res: Dict[str, Any],
     mc_results: Dict[str, Any],
     barrier_results: Dict[str, Any],
     perm_results: Dict[str, Any],
     oos_results: Dict[str, Any],
     output_html_path: Path,
     title: str = "NautilusTrader Native Institutional Verification Dashboard",
+    initial_capital: float = PROPR_CAPITAL,
 ) -> go.Figure:
     """
     Constructs an institutional 5-panel Plotly verification dashboard:
@@ -220,9 +205,8 @@ def generate_verification_dashboard(
     4. Factor / Timing Permutation Null Distribution vs Realized Sharpe.
     5. Chronological Out-of-Sample (OOS) Train vs Test Comparison.
     """
-    initial_capital = sprint_res["initial_capital"]
-    static_floor = DEFAULT_STATIC_FLOOR
-    target_profit = DEFAULT_TARGET_PROFIT_HALT
+    static_floor = PROPR_STATIC_FLOOR
+    target_profit = PROPR_TARGET_EQUITY
 
     peak = continuous_equity.cummax()
     drawdown_pct = (continuous_equity - peak) / peak * 100.0
@@ -612,42 +596,29 @@ def generate_verification_dashboard(
 
 
 def run_nautilus_verification(
-    timeframe: str = "1h",
-    capital: float = DEFAULT_INITIAL_CAPITAL,
-    gear_cap: float = DEFAULT_GEAR_CAP,
+    backtest_res: Dict[str, Any],
     n_mc: int = DEFAULT_MONTE_CARLO_SIMS,
     n_perm: int = DEFAULT_PERMUTATION_SIMS,
     output_html: str = DEFAULT_OUTPUT_HTML,
 ) -> Dict[str, Any]:
     """
-    Main orchestration entry point:
-    Executes full quantitative verification pipeline on NautilusTrader backtest simulation.
+    Main orchestration entry point.
+
+    Engine-agnostic: this function does NOT run a backtest. It verifies the result of
+    one -- any engine returning an `equity_series` plus `initial_capital` (the
+    NautilusTrader dispersion harness does). Prop-firm barrier counters are read from
+    the engine's own ledger rather than recomputed from the equity curve (Rule 3).
     """
-    tf_clean = timeframe.lower()
-    logger.info(f"Starting NautilusTrader Native Verification Suite (Timeframe: {tf_clean.upper()}, Capital: ${capital:,.2f})...")
+    continuous_equity = backtest_res["equity_series"]
+    capital = float(backtest_res.get("initial_capital", PROPR_CAPITAL))
+    strategy_name = backtest_res.get("config", {}).get("strategy", "unlabelled")
+    logger.info(f"Starting NautilusTrader Native Verification Suite (strategy: {strategy_name}, Capital: ${capital:,.2f})...")
 
-    # Step 1: Run Continuous 3-Year Nautilus Backtest
-    logger.info("Executing continuous 3-year NautilusTrader backtest for complete return stream...")
-    continuous_res = run_nautilus_sprinter_backtest(
-        capital=capital,
-        gear_cap=gear_cap,
-        use_bear_sleeve=True,
-        continuous=True,
-        timeframe=tf_clean,
-    )
-    continuous_equity = continuous_res["equity_series"]
+    # Step 1: First touch of the +10% prop target, from the audited equity stream
+    target_hits = continuous_equity[continuous_equity >= PROPR_TARGET_EQUITY]
+    target_passed_date = str(target_hits.index[0]) if len(target_hits) else "not reached"
 
-    # Step 2: Run Prop Firm Sprint Milestone Mode
-    logger.info("Executing NautilusTrader Sprint Mode (+10.0% milestone target halt)...")
-    sprint_res = run_nautilus_sprinter_backtest(
-        capital=capital,
-        gear_cap=gear_cap,
-        use_bear_sleeve=True,
-        continuous=False,
-        timeframe=tf_clean,
-    )
-
-    # Step 3: Compute Realized Performance Metrics
+    # Step 2: Compute Realized Performance Metrics
     daily_equity = continuous_equity.resample("1D").last().dropna()
     daily_returns = daily_equity.pct_change().dropna()
     metrics = calculate_performance_metrics(continuous_equity, initial_capital=capital)
@@ -679,27 +650,31 @@ def run_nautilus_verification(
     # Step 8: Construct Institutional Plotly Dashboard
     html_path = Path(output_html)
     logger.info(f"Generating institutional Plotly dashboard: {html_path}...")
-    fig = generate_verification_dashboard(
+    generate_verification_dashboard(
         continuous_equity=continuous_equity,
-        sprint_res=sprint_res,
         mc_results=mc_results,
         barrier_results=barrier_results,
         perm_results=perm_results,
         oos_results=oos_results,
         output_html_path=html_path,
+        initial_capital=capital,
     )
 
     # Build comprehensive verification summary
     verification_summary = {
-        "timeframe": tf_clean.upper(),
-        "sprint_mode": {
-            "target_passed": sprint_res["target_reached"],
-            "target_passed_date": sprint_res["target_passed_date"],
-            "ending_equity": sprint_res["ending_equity"],
-            "min_balance": sprint_res["min_balance"],
-            "max_drawdown_pct": sprint_res["max_dd_pct"],
-            "total_orders": sprint_res["total_orders"],
-            "total_fills": sprint_res["total_fills"],
+        "strategy": strategy_name,
+        "timeframe": "1D",
+        # Barrier ledger emitted by the Nautilus engine itself (not recomputed post-hoc).
+        "prop_barriers": {
+            "target_reached": bool(backtest_res.get("target_hit", False)),
+            "target_passed_date": target_passed_date,
+            "ending_equity": backtest_res["ending_equity"],
+            "min_balance": backtest_res["min_balance"],
+            "max_drawdown_pct": backtest_res["max_dd_pct"],
+            "floor_breach_count": int(backtest_res.get("floor_breach_count", 0)),
+            "daily_loss_breach_count": int(backtest_res.get("daily_loss_breach_count", 0)),
+            "total_orders": backtest_res["total_orders"],
+            "total_fills": backtest_res["total_fills"],
         },
         "continuous_3year": metrics,
         "monte_carlo": {
@@ -755,7 +730,7 @@ def run_nautilus_verification(
 
 def print_verification_audit_report(summary: Dict[str, Any]) -> None:
     """Print institutional-grade audit report to console."""
-    sprint = summary["sprint_mode"]
+    barriers = summary["prop_barriers"]
     cont = summary["continuous_3year"]
     mc = summary["monte_carlo"]
     perm = summary["permutation_test"]
@@ -764,20 +739,23 @@ def print_verification_audit_report(summary: Dict[str, Any]) -> None:
     print("\n" + "=" * 82)
     print("       NAUTILUS TRADER NATIVE INSTITUTIONAL VERIFICATION AUDIT REPORT       ")
     print("=" * 82)
+    print(f"  Strategy Under Audit:          {summary['strategy']}")
     print(f"  Timeframe Resolution:          {summary['timeframe']}")
-    print(f"  Execution Venue:               BYBIT (Netting Margin Account)")
+    print("  Execution Venue:               BYBIT (Netting Margin Account)")
     print(f"  Starting Capital:              ${cont['initial_capital']:,.2f}")
-    print(f"  Audited Static Risk Floor:     ${DEFAULT_STATIC_FLOOR:,.2f} (-6.0%)")
-    print(f"  Audited Target Profit Halt:    ${DEFAULT_TARGET_PROFIT_HALT:,.2f} (+10.0%)")
+    print(f"  Audited Static Risk Floor:     ${PROPR_STATIC_FLOOR:,.2f} (-6.0%)")
+    print(f"  Audited Target Profit Lock:    ${PROPR_TARGET_EQUITY:,.2f} (+10.0%)")
     print("-" * 82)
-    print("  [1] PROP FIRM SPRINT MODE (Milestone Lock-in)")
-    print(f"      Target Passed:             {sprint['target_passed']} (Achieved: {sprint['target_passed_date']})")
-    print(f"      Sprint Final Equity:       ${sprint['ending_equity']:,.2f}")
-    print(f"      Sprint Minimum Balance:    ${sprint['min_balance']:,.2f} (Floor: ${DEFAULT_STATIC_FLOOR:,.2f})")
-    print(f"      Sprint Max Drawdown:       {sprint['max_drawdown_pct']:>+8.2%}")
-    print(f"      Orders / Fills Executed:   {sprint['total_orders']} orders / {sprint['total_fills']} fills")
+    print("  [1] PROP FIRM BARRIER LEDGER (counters emitted by the Nautilus engine)")
+    print(f"      Target Reached:            {barriers['target_reached']} (First touch: {barriers['target_passed_date']})")
+    print(f"      Final Equity:              ${barriers['ending_equity']:,.2f}")
+    print(f"      Minimum Balance:           ${barriers['min_balance']:,.2f} (Floor: ${PROPR_STATIC_FLOOR:,.2f})")
+    print(f"      Max Drawdown:              {barriers['max_drawdown_pct']:>+8.2%}")
+    print(f"      Floor Breaches:            {barriers['floor_breach_count']} sample(s) below ${PROPR_STATIC_FLOOR:,.2f}")
+    print(f"      Daily-Loss Breaches:       {barriers['daily_loss_breach_count']} day(s) at or beyond -3.00%")
+    print(f"      Orders / Fills Executed:   {barriers['total_orders']} orders / {barriers['total_fills']} fills")
     print("-" * 82)
-    print("  [2] CONTINUOUS 3-YEAR COMPOUNDING (1,095 Days)")
+    print("  [2] CONTINUOUS COMPOUNDING (FULL SAMPLE)")
     print(f"      Ending Equity:             ${cont['ending_equity']:,.2f}")
     print(f"      Total Cumulative Return:   {cont['total_return']:>+8.2%}")
     print(f"      Annualized Return (CAGR):  {cont['cagr']:>+8.2%}")
@@ -793,7 +771,7 @@ def print_verification_audit_report(summary: Dict[str, Any]) -> None:
     print(f"      Sharpe Distribution:       p5={mc['sharpe_distribution']['percentile_5']:.2f} | med={mc['sharpe_distribution']['median']:.2f} | p95={mc['sharpe_distribution']['percentile_95']:.2f}")
     print(f"      Max Drawdown VaR(95%):     {mc['drawdown_distribution']['var_95_max_dd']:>8.2%} (Median DD: {mc['drawdown_distribution']['median_max_dd']:>6.2%})")
     print(f"      Prop Firm Pass Rate:       P(Pass) = {mc['prop_barrier']['pass_probability']:>6.1%} within 180 days (Median: {mc['prop_barrier']['median_pass_days']:.0f} days)")
-    print(f"      Prop Firm Ruin Rate:       P(Ruin) = {mc['prop_barrier']['ruin_probability']:>6.1%} against ${DEFAULT_STATIC_FLOOR:,.2f} floor")
+    print(f"      Prop Firm Ruin Rate:       P(Ruin) = {mc['prop_barrier']['ruin_probability']:>6.1%} against ${PROPR_STATIC_FLOOR:,.2f} floor")
     print("-" * 82)
     print("  [4] BLOCK SIGN-FLIP NULL TEST (Politis & Romano 1994, H0: Zero Edge)")
     print(f"      Realized Nautilus Sharpe:  {perm['actual_sharpe']:>8.2f}")
@@ -813,18 +791,27 @@ def print_verification_audit_report(summary: Dict[str, Any]) -> None:
 
 def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Run NautilusTrader Native Quantitative Verification Suite.")
-    parser.add_argument("--timeframe", type=str, default="1h", choices=["1h", "1d", "1H", "1D"], help="Bar timeframe (1h or 1d, default: 1h)")
-    parser.add_argument("--capital", type=float, default=DEFAULT_INITIAL_CAPITAL, help="Starting capital (default: $25,000)")
-    parser.add_argument("--gear-cap", type=float, default=DEFAULT_GEAR_CAP, help="Gross gear cap (default: 0.75)")
+    parser.add_argument("--strategy", type=str, default="propr_cppi_dispersion",
+                        choices=["propr_cppi_dispersion", "residual_fip_dispersion"],
+                        help="Nautilus dispersion strategy to backtest, then verify (default: propr_cppi_dispersion)")
+    parser.add_argument("--capital", type=float, default=PROPR_CAPITAL, help="Starting capital (default: $25,000)")
+    parser.add_argument("--gear-cap", type=float, default=DEFAULT_GEAR_CAP, help="Gross gear cap")
+    parser.add_argument("--venue", type=str, default=VENUE_STR, help=f"Nautilus venue label (default: {VENUE_STR})")
     parser.add_argument("--n-mc", type=int, default=DEFAULT_MONTE_CARLO_SIMS, help="Number of Monte Carlo simulations (default: 1000)")
     parser.add_argument("--n-perm", type=int, default=DEFAULT_PERMUTATION_SIMS, help="Number of permutation test iterations (default: 500)")
     parser.add_argument("--output", type=str, default=DEFAULT_OUTPUT_HTML, help="Output HTML path for verification dashboard")
     args = parser.parse_args(argv)
 
+    # The Nautilus engine is the single source of the audited equity + barrier ledger.
+    runners = {
+        "propr_cppi_dispersion": run_propr_nautilus_backtest,
+        "residual_fip_dispersion": run_residual_fip_nautilus_backtest,
+    }
+    logger.info(f"Executing NautilusTrader backtest for {args.strategy}...")
+    backtest_res = runners[args.strategy](capital=args.capital, gear_cap=args.gear_cap, venue_str=args.venue)
+
     summary = run_nautilus_verification(
-        timeframe=args.timeframe,
-        capital=args.capital,
-        gear_cap=args.gear_cap,
+        backtest_res,
         n_mc=args.n_mc,
         n_perm=args.n_perm,
         output_html=args.output,

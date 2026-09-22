@@ -10,11 +10,12 @@ Reusable, institutional-grade validation framework implementing:
 4. Market shock and friction stress testing.
 """
 
-from typing import Any, Callable, Dict, List, Optional, Union
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 import numpy as np
 import pandas as pd
 import vectorbt as vbt
 
+from vectorflow.utils.stats import annualized_sharpe
 from vectorflow.validation.cost_config import stressed_costs
 from vectorflow.validation.funding_ledger import apply_funding, turnover_from_allocations
 
@@ -257,7 +258,7 @@ def run_out_of_sample_validation(
     }
 
 
-def _block_sign_flip_null(
+def block_sign_flip_null(
     clean_returns: np.ndarray,
     n_simulations: int,
     mean_block_length: float,
@@ -282,11 +283,12 @@ def _block_sign_flip_null(
             block_len = int(min(rng.geometric(success_probability), n_days - position))
             signs[position:position + block_len] = rng.choice([-1.0, 1.0])
             position += block_len
-        flipped = clean_returns * signs
-        null_sharpes[sim] = float(
-            (np.mean(flipped) / (np.std(flipped) + 1e-9)) * np.sqrt(365.25)
-        )
+        null_sharpes[sim] = annualized_sharpe(clean_returns * signs, ddof=0)
     return null_sharpes
+
+
+# Private alias kept for existing internal callers.
+_block_sign_flip_null = block_sign_flip_null
 
 
 def run_bootstrap_monte_carlo(
@@ -334,9 +336,7 @@ def run_bootstrap_monte_carlo(
         final_return = (cumulative_equity[-1] - 1.0)
         annualized_cagr = (1.0 + final_return) ** (1.0 / years) - 1.0 if final_return > -1.0 else -1.0
 
-        daily_mean = np.mean(sample_returns)
-        daily_std = np.std(sample_returns)
-        sharpe = (daily_mean / (daily_std + 1e-9)) * np.sqrt(365.25)
+        sharpe = annualized_sharpe(sample_returns, ddof=0)
         max_drawdown = float(abs(np.min(drawdowns)))
 
         simulated_annualized_returns.append(float(annualized_cagr))
@@ -365,7 +365,7 @@ def run_bootstrap_monte_carlo(
             clean_returns, n_simulations, mean_block_length, rng
         )
 
-    actual_sharpe = float((np.mean(clean_returns) / (np.std(clean_returns) + 1e-9)) * np.sqrt(365.25))
+    actual_sharpe = annualized_sharpe(clean_returns, ddof=0)
     p_value = float(np.mean(null_sharpes >= actual_sharpe))
 
     return {
@@ -592,12 +592,14 @@ def _adjusted_returns_for_certification(
     fee_rate: float = 0.00055,
     slippage: float = 0.0001,
     stressed: bool = True,
+    already_funded: bool = False,
 ) -> "tuple[pd.Series, Optional[pd.Series], Optional[Dict[str, Any]]]":
     """Apply stressed friction drag and funding carry to a return series.
 
     - Friction: turnover series x (fee + slippage), with 2x stressed costs via
       cost_config.stressed_costs when ``stressed`` is True.
-    - Funding: additive funding PnL series via funding_ledger.apply_funding.
+    - Funding: additive funding PnL series via funding_ledger.apply_funding
+      (skipped if ``already_funded`` is True to prevent double counting).
     - Any missing/unaligned input degrades gracefully to no adjustment.
     Returns (adjusted_returns, turnover_series_or_None, turnover_summary_or_None).
     """
@@ -622,9 +624,13 @@ def _adjusted_returns_for_certification(
                 base = base - drag
             except (ValueError, TypeError, AttributeError):
                 pass
-    if allocations is not None and funding_rates is not None:
+    if not already_funded and allocations is not None and funding_rates is not None:
         try:
             funding_series, _, _ = apply_funding(allocations, funding_rates)
+            if funding_series.index.tz is None and base.index.tz is not None:
+                funding_series.index = funding_series.index.tz_localize(base.index.tz)
+            elif funding_series.index.tz is not None and base.index.tz is None:
+                funding_series.index = funding_series.index.tz_convert(None)
             funding_aligned = pd.Series(funding_series, dtype=float).reindex(base.index).fillna(0.0)
             funding_aligned.index = base.index
             base = base + funding_aligned
@@ -645,6 +651,7 @@ def certify_propr_scale(
     n_simulations: int = DEFAULT_MONTE_CARLO_RUNS,
     seed: Optional[int] = 42,
     mean_block_length: Optional[float] = None,
+    already_funded: bool = False,
 ) -> Dict[str, Any]:
     """Certify the largest position scale whose block-bootstrap VaR99(MaxDD) stays below limit.
 
@@ -655,7 +662,7 @@ def certify_propr_scale(
     Returns certified scale + VaR99 + worst-day + turnover attribution.
     """
     adjusted, _, turnover_summary = _adjusted_returns_for_certification(
-        daily_returns, allocations, funding_rates, fee_rate, slippage, stressed,
+        daily_returns, allocations, funding_rates, fee_rate, slippage, stressed, already_funded=already_funded
     )
     sizing = max_scale_for_var99(
         adjusted,
@@ -731,41 +738,175 @@ def run_stress_test_analysis(
     market_dump_shock: float = -0.15,
     fee_shock_multiplier: float = 2.0,
     static_drawdown_barrier: float = PROP_STATIC_BARRIER_DEFAULT,
+    exposure_scale: float = 0.25,
+    base_fee_rate: float = 0.00055,
+    annual_turnover: Optional[float] = None,
+    base_slippage: float = 0.00010,
+    is_static_drawdown: bool = True,
+    exposure_series: Optional[pd.Series] = None,
+    shock_scan_max_points: int = 2000,
 ) -> Dict[str, Any]:
     """
     Stress-test strategy returns against extreme exogenous shocks:
-    1. Single-day market crash (-15% shock).
-    2. Elevated friction shock (2x fees & slippage).
+    1. Single-day market crash (-15% shock scaled by actual exposure).
+    2. Elevated friction shock (multiplied fees & slippage).
+
+    Realism contract for the flash-crash scenario:
+      - Exposure: when `exposure_series` (signed net exposure as a fraction of equity held
+        *entering* each bar, aligned to `daily_returns`) is supplied, the shock is scaled by
+        the exposure actually carried on the shocked bar (`exposure_basis="measured_series"`).
+        Otherwise the scalar `exposure_scale` is an ASSUMPTION and is labelled as such.
+      - Placement: the shock is ADDED to the bar's realised return (it happens on top of
+        whatever the book did that day), never substituted for it.
+      - Timing: a crash can land on any bar, so the shock is scanned across every bar
+        (subsampled evenly when the sample exceeds `shock_scan_max_points`). The headline
+        `survived_prop_barrier` is the WORST-CASE placement; the legacy midpoint scenario
+        is kept under `midpoint_*` keys, and the fraction of placements that breach is
+        reported as `shock_day_breach_fraction`.
+
+    The flash-crash barrier verdict uses the SAME measure as the barrier definition, mirroring
+    `run_prop_barrier_monte_carlo`:
+      - static floor  -> distance of equity below the STARTING balance, `equity - 1.0`.
+      - trailing floor -> `(equity - peak) / peak`.
+    Peak-to-trough Max Drawdown is reported separately as `max_drawdown_after_shock` and is
+    NEVER compared against a static floor: the two are different quantities.
+
+    The friction shock is charged per unit of traded turnover whenever `annual_turnover`
+    is supplied. Without it, the legacy flat per-day fee drag is applied and reported as
+    `drag_basis="flat_daily_fee"`; note that a flat charge of base_fee_rate per calendar
+    day silently encodes ~1.0 equity turnover *per day* (an assumed ~365x/yr), which is
+    orders of magnitude off for a daily-rebalanced book turning over ~12x-40x/yr.
     """
-    clean_returns = daily_returns.dropna().to_numpy()
+    clean_series = daily_returns.dropna()
+    clean_returns = clean_series.to_numpy(dtype=np.float64)
+    n_bars = len(clean_returns)
 
-    # Scenario 1: Sudden market flash dump (-15% asset drop scaled by average exposure)
-    shocked_returns = clean_returns.copy()
-    midpoint_index = len(shocked_returns) // 2
-    shocked_returns[midpoint_index] = market_dump_shock * 0.25 # Assume 25% exposure
+    # Exposure carried on each bar: measured series (preferred) or an assumed scalar.
+    if exposure_series is not None:
+        aligned = exposure_series.reindex(clean_series.index)
+        if aligned.isna().any():
+            raise ValueError(
+                "exposure_series must cover every bar of daily_returns (NaN after alignment); "
+                "shift the entering-bar exposure and drop the first bar before calling."
+            )
+        exposure_path = aligned.to_numpy(dtype=np.float64)
+        exposure_basis = "measured_series"
+    else:
+        exposure_path = np.full(n_bars, float(exposure_scale), dtype=np.float64)
+        exposure_basis = "assumed_scalar"
 
-    shocked_cum = np.cumprod(1.0 + shocked_returns)
-    shocked_peak = np.maximum.accumulate(shocked_cum)
-    shocked_drawdown = float(abs(np.min((shocked_cum - shocked_peak) / shocked_peak)))
+    # Scenario 1: Sudden market flash dump, additive on top of the realised bar return.
+    # A single-bar loss is floored at -99.9% so equity can never go negative.
+    shock_by_bar = np.maximum(float(market_dump_shock) * exposure_path, -0.999 - clean_returns)
+    baseline_cum = np.cumprod(1.0 + clean_returns)
 
-    # Scenario 2: Friction shock (subtract extra 0.04% per day)
-    friction_returns = clean_returns - (0.00055 * (fee_shock_multiplier - 1.0))
+    def _barrier_distance(equity_path: np.ndarray) -> Tuple[float, float]:
+        """Return (barrier distance, peak-to-trough drawdown) in fractional terms."""
+        path_peak = np.maximum.accumulate(equity_path)
+        peak_to_trough = float(abs(np.min((equity_path - path_peak) / path_peak)))
+        if is_static_drawdown:
+            # Static floor is fixed off the initial balance, so equity - 1.0 is the
+            # distance that actually decides a knock-out.
+            distance = float(abs(min(0.0, float(np.min(equity_path)) - 1.0)))
+        else:
+            distance = peak_to_trough
+        return distance, peak_to_trough
+
+    def _shock_at(bar_index: int) -> Tuple[float, float]:
+        """Equity path with the shock added on `bar_index`; all later bars rescale."""
+        factor = (1.0 + clean_returns[bar_index] + shock_by_bar[bar_index]) / max(
+            1.0 + clean_returns[bar_index], 1e-9
+        )
+        path = baseline_cum.copy()
+        path[bar_index:] *= factor
+        return _barrier_distance(path)
+
+    baseline_barrier_distance, baseline_drawdown = _barrier_distance(baseline_cum)
+    barrier_measure = (
+        "distance_from_initial_balance" if is_static_drawdown else "distance_from_high_water_mark"
+    )
+    barrier = float(static_drawdown_barrier)
+
+    midpoint_index = n_bars // 2
+    midpoint_distance, midpoint_drawdown = _shock_at(midpoint_index)
+
+    # Scan the shock across every bar (evenly subsampled for very long samples).
+    if n_bars > int(shock_scan_max_points):
+        scan_indices = np.unique(
+            np.linspace(0, n_bars - 1, int(shock_scan_max_points)).astype(int)
+        )
+    else:
+        scan_indices = np.arange(n_bars)
+    scan_distances = np.empty(len(scan_indices), dtype=np.float64)
+    scan_drawdowns = np.empty(len(scan_indices), dtype=np.float64)
+    for pos, idx in enumerate(scan_indices):
+        scan_distances[pos], scan_drawdowns[pos] = _shock_at(int(idx))
+    worst_pos = int(np.argmax(scan_distances))
+    worst_idx = int(scan_indices[worst_pos])
+    worst_distance = float(scan_distances[worst_pos])
+    breach_fraction = float(np.mean(scan_distances >= barrier))
+
+    # Scenario 2: Friction shock
+    extra_cost_per_unit = (float(base_fee_rate) + float(base_slippage)) * (float(fee_shock_multiplier) - 1.0)
+    if annual_turnover is not None and float(annual_turnover) > 0.0:
+        daily_turnover = float(annual_turnover) / 365.25
+        friction_drag = daily_turnover * extra_cost_per_unit
+        drag_basis = "turnover"
+    else:
+        # Legacy flat charge: one unit of the extra cost per calendar day.
+        friction_drag = float(base_fee_rate) * (float(fee_shock_multiplier) - 1.0)
+        drag_basis = "flat_daily_fee"
+    friction_returns = clean_returns - friction_drag
     friction_cum = np.cumprod(1.0 + friction_returns)
     years = len(friction_returns) / 365.25
     friction_cagr = float((friction_cum[-1]) ** (1.0 / years) - 1.0)
-    friction_sharpe = float((np.mean(friction_returns) / (np.std(friction_returns) + 1e-9)) * np.sqrt(365.25))
+    friction_sharpe = annualized_sharpe(friction_returns, ddof=0)
 
     return {
         "flash_crash_stress": {
             "shock_magnitude": market_dump_shock,
-            "max_drawdown_after_shock": shocked_drawdown,
-            "static_drawdown_barrier": float(static_drawdown_barrier),
-            "survived_prop_barrier": bool(shocked_drawdown < float(static_drawdown_barrier)),
+            "shock_placement": "additive",
+            "exposure_basis": exposure_basis,
+            # Always the float argument (type-stable); `exposure_basis` says whether it
+            # was actually used or superseded by the measured series.
+            "exposure_scale": float(exposure_scale),
+            "exposure_mean": float(np.mean(exposure_path)),
+            "exposure_abs_max": float(np.max(np.abs(exposure_path))),
+            "is_static_drawdown": bool(is_static_drawdown),
+            "barrier_measure": barrier_measure,
+            "static_drawdown_barrier": barrier,
+            "baseline_barrier_distance": baseline_barrier_distance,
+            "baseline_max_drawdown": baseline_drawdown,
+            # Headline verdict = worst-case placement of the shock across the sample.
+            "barrier_distance": worst_distance,
+            "survived_prop_barrier": bool(worst_distance < barrier),
+            "worst_case_shock": {
+                "bar_index": worst_idx,
+                "timestamp": str(clean_series.index[worst_idx]),
+                "exposure_at_shock": float(exposure_path[worst_idx]),
+                "shock_return_on_bar": float(shock_by_bar[worst_idx]),
+                "barrier_distance": worst_distance,
+                "max_drawdown": float(scan_drawdowns[worst_pos]),
+            },
+            "shock_day_scan_points": int(len(scan_indices)),
+            "shock_day_breach_fraction": breach_fraction,
+            # Legacy single-placement scenario (midpoint), kept for continuity.
+            "midpoint_bar_index": int(midpoint_index),
+            "midpoint_exposure": float(exposure_path[midpoint_index]),
+            "midpoint_barrier_distance": float(midpoint_distance),
+            "midpoint_survived_prop_barrier": bool(midpoint_distance < barrier),
+            "max_drawdown_after_shock": float(midpoint_drawdown),
         },
         "friction_shock": {
             "fee_multiplier": fee_shock_multiplier,
+            "base_fee_rate": float(base_fee_rate),
+            "base_slippage": float(base_slippage),
+            "annual_turnover": None if annual_turnover is None else float(annual_turnover),
+            "daily_drag": float(friction_drag),
+            "drag_basis": drag_basis,
             "shocked_cagr": friction_cagr,
             "shocked_sharpe": friction_sharpe,
             "remains_profitable": bool(friction_cagr > 0.0),
         },
     }
+

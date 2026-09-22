@@ -77,7 +77,7 @@ def main() -> None:
     # Set styling
     plt.style.use("seaborn-v0_8-darkgrid" if "seaborn-v0_8-darkgrid" in plt.style.available else "default")
     fig, axes = plt.subplots(4, 1, figsize=(14, 16), sharex=True, gridspec_kw={"height_ratios": [3, 1.5, 2, 1.5]})
-    fig.suptitle(f"Daily Multi-Factor Strategy (DMFD) — 10-Asset Universe & Alpha-Weighted Risk Parity\nBacktest 2023 - 2026 (Fees: 0.02% maker + 0.01% slippage)", fontsize=15, fontweight="bold", y=0.99)
+    fig.suptitle("Daily Multi-Factor Strategy (DMFD) — 10-Asset Universe & Alpha-Weighted Risk Parity\nBacktest 2023 - 2026 (Fees: 0.02% maker + 0.01% slippage)", fontsize=15, fontweight="bold", y=0.99)
 
     # 1. Equity Curve
     ax1 = axes[0]

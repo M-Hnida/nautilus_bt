@@ -5,11 +5,9 @@ Unit tests for Propr CPPI Dispersion Strategy and Nautilus Integration
 
 import numpy as np
 import pandas as pd
-import pytest
 
 from vectorflow.strategies.prop_firm_multi_factor import compute_propr_cppi_allocations
 from hyperbot.strategies.propr_cppi_dispersion import (
-    ProprCppiDispersionStrategy,
     ProprCppiStrategyConfig,
 )
 

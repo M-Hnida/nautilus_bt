@@ -20,3 +20,55 @@ All agents operating in this repository must strictly adhere to [METHODOLOGY.md]
 - Do NOT label IID resampling as "Block Bootstrap". True block bootstrap requires contiguous block sampling (e.g. Politis & Romano stationary bootstrap).
 - Do NOT label sign-flip tests as "trade timing permutation tests".
 - Do NOT cite Geometric Brownian Motion (GBM) unless stochastic differential equations were explicitly integrated.
+
+### Rule 5: Token-Efficient, Consolidated Documentation
+- Maintain compact, high-density, token-efficient documentation.
+- Avoid unnecessary file splitting and fragmentation across dozens of micro-stubs; keep related specifications, benchmarks, and architectures consolidated in canonical files (`METHODOLOGY.md`, `AGENTS.md`, and relevant strategy YAMLs).
+
+### Rule 6: Fast-Pass Prop Firm Objective & Platform Registry
+- **Primary Research Objective**: Engineer and validate quantitative strategies that pass verified prop firm challenges in the **minimum possible calendar days** while strictly respecting daily loss limits and static drawdown floors.
+- **Approved Trusted Prop Firms & Direct APIs**:
+  1. **FTMO (Swing Account)**:
+     - *Assets*: Multi-Asset (FX Majors, Indices `US500`/`NAS100`, Gold `XAUUSD`, Equities).
+     - *API*: **Native MetaTrader 5 Python Library** (`import MetaTrader5 as mt5` on Windows). Direct IPC, zero third-party bridge fees.
+     - *Barriers*: 5% Daily Loss (balance-based), 10% Max Drawdown (static). Target: 10% (Phase 1), 5% (Phase 2).
+     - *Trading Conditions*: **100% News trading allowed**, weekend holding allowed on Swing accounts. 0 consistency traps.
+  2. **Funding Pips**:
+     - *Assets*: Multi-Asset (FX, Indices, Commodities, Crypto).
+     - *API*: **cTrader Open API** (Cloud-native REST & Google Protobuf WebSocket) & MT5.
+     - *Barriers*: 5% Daily Loss (balance/equity at 00:00 UTC), 10% Max Drawdown (static). Target: 8% (Phase 1), 5% (Phase 2).
+     - *Trading Conditions*: News trading allowed during evaluation; 0 consistency rules on regular 2-step evaluation; custom EAs/algos fully permitted.
+  3. **Propr**:
+     - *Assets*: Crypto Perpetual Futures (BTC + liquid altcoins).
+     - *API*: **Bybit V5 Direct API** (REST & WebSocket via `hyperbot/execution/venues/propr_executor.py`).
+     - *Barriers*: $23,500 Static Floor (6% buffer on $25k capital), -3.0% Daily Loss limit (SOD equity). Target: +10% ($2,500).
+     - *Trading Conditions*: 24/7 continuous trading, 100% news trading allowed, direct Bybit sub-account execution.
+- **Master Quantitative Skill**: `.agent/skills/quant-prop-firm-alpha/SKILL.md` (Always consult and update alongside research).
+
+### Rule 7: Mandatory Pre-Modification Quantitative Validation Protocol
+- **Strict Precondition**: NEVER modify production strategy configurations (`config/*.yaml`), execute live deployments, or declare a strategy implementation "approved" until a comprehensive multi-pillar quantitative validation battery has been executed on the active codebase and explicitly passed.
+- **Mandatory Validation Protocol (All Must Pass)**:
+  1. **Chronological Out-of-Sample (OOS) Holdout Split**:
+     - Evaluate on a minimum 30% unseen holdout window (e.g. 70% In-Sample / 30% Out-of-Sample).
+     - Audit performance degradation: $SR_{\text{OOS}} / SR_{\text{IS}} \ge 0.60$ and $DD_{\text{OOS}} \le \text{Barrier}$. Reject if performance inverts or crashes in unseen market conditions.
+  2. **Stationary Block Bootstrap Monte Carlo (1,000+ Iterations)**:
+     - Must use Politis & Romano (1994) stationary bootstrap with automatic block-length selection (Politis & White, 2004) to preserve autocorrelation and volatility clustering.
+     - Never rely on IID resampling for drawdowns.
+     - Quantify 95% and 99% Max Drawdown VaR ($\text{VaR}_{99}(\text{MaxDD}) \le \text{Barrier}$).
+     - Simulate asymmetric prop firm knock-out barriers ($P(\text{Pass})$ vs $P(\text{Ruin})$; $P(\text{Ruin})$ must be $0\%$ or strictly bounded under audited static/trailing floors).
+  3. **Walk-Forward Analysis (WFA)**:
+     - Multi-fold rolling or anchored walk-forward model selection / parameter stability testing across changing market regimes.
+     - Verify Walk-Forward Efficiency (WFE) to rule out curve-fitting on specific historical periods.
+  4. **Stress Testing & Friction Sensitivity**:
+     - Audit resilience under severe market shocks (e.g. -15% flash dump) and doubled execution friction (2x fees and slippage).
+- **Enforcement**: Any proposed feature, synergy combination, or parameter tweak (such as forecast capping, multi-horizon momentum, or cushion multipliers) that has not passed this complete battery must remain in experimental/ablation status and CANNOT be committed to production configurations.
+
+### Rule 8: Dual-Engine Parity & Real-World Execution Invariance
+- **Realism Ground Truth**: The live exchange execution environment (e.g. Bybit V5 / NautilusTrader event-driven OMS) is the sole ground truth. When vectorized research engines (VectorBT) and event-driven execution engines diverge, the research engine MUST be upgraded to incorporate real-world execution constraints—NEVER degrade or relax the execution engine to match idealized research.
+- **Universal Friction Completeness Across All Engines**:
+  1. **Exchange Fee Schedules**: Full taker fees (e.g. 5.5 bps on Bybit V5) must be actively charged on all orders/fills across both engines.
+  2. **Execution Slippage & Spread**: Realistic slippage (e.g. 1.0 bps) must be applied to all market orders/fills across both engines.
+  3. **Cash-Ledger Settlement Compounding**: Perpetual funding debits/credits must settle against cash equity and compound directly against capital-cushion algorithms (e.g. CPPI risk cushion $E_t - \text{Floor}$), reflecting true wallet balance contraction.
+  4. **Exchange Lot & Order Constraints**: Discrete lot step sizes (`qty_step`) and minimum order notionals (e.g. $5 min notional on Bybit) must be enforced. Unexecutable sub-lot or sub-notional dust allocations are strictly forbidden in research and production.
+  5. **Synchronous Warmup Windows**: Both engines must initialize trading on the exact same chronological bar (`warmup_bars` parity), eliminating artificial cash drag offsets.
+- **Parity Audit Requirement**: Any production strategy must be cross-verified across both engines. Daily equity trajectories must be reconciled, and discrepancies exceeding audited tolerances must be root-cause investigated, resolved, and documented before live deployment.

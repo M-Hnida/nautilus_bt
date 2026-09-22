@@ -45,7 +45,7 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from backtest.data import load_universe_data
+from vectorflow.backtest.data import load_universe_data
 from vectorflow.core.config_manager import load_strategy_config
 from vectorflow.core.paths import get_artifact_path
 from vectorflow.strategies import get_strategy

@@ -1,9 +1,9 @@
 """Cross-engine control: identical SMA(20/50) long/flat on the SAME data/period
 as the Jesse SmaCross run, via vectorbt. Causal (signals shifted by 1 bar)."""
+# ruff: noqa: E402
 import warnings
 
 warnings.filterwarnings("ignore")
-import pandas as pd
 import vectorbt as vbt
 
 from vectorflow.core.data_loader import load_symbol as _load_symbol

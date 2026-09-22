@@ -17,6 +17,7 @@ Saves to both:
 - artifacts directory: <appDataDir>/brain/<conversation-id>/all_indicators_and_features.png
 - plots/ directory: plots/all_indicators_and_features.png
 """
+# ruff: noqa: F841
 
 from __future__ import annotations
 
@@ -34,15 +35,11 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from scripts.run_residual_fip_multi_factor import (
-    DEFAULT_SYMBOLS,
     PROPR_CAPITAL,
     PROPR_TARGET,
     PROPR_STATIC_BARRIER,
-    PROPR_DAILY_LOSS,
     CUSHION_MULTIPLIER,
     GEAR_CAP,
-    TAKER_FEE,
-    SLIPPAGE,
     load_universe,
 )
 from vectorflow.core.config_manager import load_strategy_config
@@ -51,14 +48,11 @@ from vectorflow.strategies.residual_fip_multi_factor import (
     compute_correlation_shock_governor,
     compute_frog_in_the_pan_penalty,
     compute_residual_fip_allocations,
-    compute_residual_fip_scores,
     compute_residual_momentum_rank,
 )
 from vectorflow.strategies.daily_multi_factor import compute_composite_scores
 from vectorflow.validation.intraday_brackets import (
     build_hourly_ohlc,
-    dynamic_gear_walk,
-    simulate_bracket_execution,
 )
 
 ARTIFACT_DIR = Path(r"C:\Users\got\.gemini\antigravity\brain\6965bac2-f0d0-46f2-9fae-fa1d3c491748")
@@ -107,7 +101,7 @@ def generate_plot():
 
     # 6. Extract executed trades from backtest runner for trade line overlays
     print("Running backtest to extract executed trade threads...")
-    from backtest.runner import BacktestRunner
+    from vectorflow.backtest.runner import BacktestRunner
     bt_runner = BacktestRunner("residual_fip_multi_factor")
     bt_result = bt_runner.run()
     pf = bt_result.portfolio

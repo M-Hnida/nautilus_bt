@@ -4,11 +4,11 @@
 Regenerates ``plots/propr_classic_1step_validation.png`` (4 panels: CPPI
 equity vs barriers, underwater curve, bootstrap outcome/timeline, CPPI gear).
 """
+# ruff: noqa: E402, F841
 import sys
 from pathlib import Path
 
 import numpy as np
-import pandas as pd
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt

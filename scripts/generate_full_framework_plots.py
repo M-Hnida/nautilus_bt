@@ -13,6 +13,7 @@ Generate Full Framework Plots:
    - EMA fast & slow trend regime overlay
 3. Interactive HTML Plotly Report
 """
+# ruff: noqa: F841
 
 from pathlib import Path
 import shutil
@@ -20,7 +21,6 @@ import matplotlib.pyplot as plt
 import matplotlib.dates as mdates
 import matplotlib.gridspec as gridspec
 import numpy as np
-import pandas as pd
 import vectorbt as vbt
 
 from vectorflow.core.config_manager import load_strategy_config

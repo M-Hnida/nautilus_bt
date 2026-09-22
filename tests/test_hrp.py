@@ -5,12 +5,10 @@ Unit tests for Hierarchical Risk Parity (HRP) module.
 
 import numpy as np
 import pandas as pd
-import pytest
 
 from vectorflow.core.hrp import (
     compute_correlation_distance,
     compute_hrp_weights,
-    quasi_diagonalize,
 )
 
 
