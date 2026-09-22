@@ -23,7 +23,7 @@ import numpy as np
 import pandas as pd
 
 from vectorflow.backtest.metrics import evaluate_prop_firm_barriers
-from vectorflow.core.data_loader import DEFAULT_UNIVERSE, load_universe
+from vectorflow.core.data_loader import load_universe
 from vectorflow.strategies.experimental_intraday_prop_trend import (
     IntradayPropTrendParams,
     create_portfolio,
@@ -40,37 +40,55 @@ TARGET_RETURN = 0.10
 STATIC_FLOOR = 23_500.0
 DAILY_LOSS = 0.03
 
+RESEARCH_UNIVERSE = [
+    "BTCUSDT", "ETHUSDT", "SOLUSDT", "DOGEUSDT", "AVAXUSDT",
+    "NEARUSDT", "LINKUSDT", "BNBUSDT", "ADAUSDT", "APTUSDT",
+    "AAVEUSDT", "ARBUSDT", "ATOMUSDT", "BCHUSDT", "DOTUSDT",
+    "FILUSDT", "INJUSDT", "LDOUSDT", "LTCUSDT", "OPUSDT",
+    "RUNEUSDT", "SEIUSDT", "SUIUSDT", "TRXUSDT", "UNIUSDT", "XRPUSDT",
+]
+
 
 def research_grid() -> List[IntradayPropTrendParams]:
     """Small, predeclared grid; no post-hoc parameter expansion is allowed."""
 
     base = dict(
-        rsi_window=3,
+        rsi_window=2,
         pullback_ema=12,
         pullback_atr=0.25,
-        trigger_mode="pullback_breakout",
+        trigger_mode="pullback",
         pullback_lookback=6,
         breakout_window=3,
         atr_window=24,
         volume_window=28,
-        volume_ratio_min=1.0,
+        # The top-volume-session gate already selects one causal UTC session;
+        # a second same-hour threshold would double-filter the signal.
+        volume_ratio_min=0.0,
+        session_mode="top_volume_session",
+        session_hours=8,
+        session_lookback=14,
+        max_entries_per_day=1,
+        allow_shorts=False,
+        asset_gate_mode="residual_fip",
+        asset_gate_top_n=4,
         position_pct=0.04,
         flat_hour_utc=22,
     )
     specs = [
-        ("trend48_192_rsi25_rr050", dict(trend_fast=48, trend_slow=192, rsi_long_threshold=25, stop_atr=1.00, target_atr=0.50)),
-        ("trend48_192_rsi25_rr075", dict(trend_fast=48, trend_slow=192, rsi_long_threshold=25, stop_atr=1.00, target_atr=0.75)),
-        ("trend72_240_rsi25_rr050", dict(trend_fast=72, trend_slow=240, rsi_long_threshold=25, stop_atr=1.00, target_atr=0.50)),
-        ("trend48_192_rsi30_rr050", dict(trend_fast=48, trend_slow=192, rsi_long_threshold=30, stop_atr=1.00, target_atr=0.50)),
-        ("trend48_192_rsi25_rr050_wide", dict(trend_fast=48, trend_slow=192, rsi_long_threshold=25, stop_atr=1.25, target_atr=0.625)),
-        ("trend72_240_rsi30_rr050", dict(trend_fast=72, trend_slow=240, rsi_long_threshold=30, stop_atr=1.00, target_atr=0.50)),
+        ("pullback_rsi5_sl3_tp075", dict(trend_fast=48, trend_slow=192, rsi_long_threshold=5, pullback_atr=0.25, stop_atr=3.00, target_atr=0.75)),
+        ("pullback_rsi10_sl3_tp075", dict(trend_fast=48, trend_slow=192, rsi_long_threshold=10, pullback_atr=0.25, stop_atr=3.00, target_atr=0.75)),
+        ("pullback_rsi5_nodistance_sl3_tp075", dict(trend_fast=48, trend_slow=192, rsi_long_threshold=5, pullback_atr=0.00, stop_atr=3.00, target_atr=0.75)),
+        ("pullback_rsi10_nodistance_sl3_tp075", dict(trend_fast=48, trend_slow=192, rsi_long_threshold=10, pullback_atr=0.00, stop_atr=3.00, target_atr=0.75)),
+        ("pullback_rsi5_sl2_tp050", dict(trend_fast=48, trend_slow=192, rsi_long_threshold=5, pullback_atr=0.25, stop_atr=2.00, target_atr=0.50)),
+        ("pullback_rsi10_sl2_tp050", dict(trend_fast=48, trend_slow=192, rsi_long_threshold=10, pullback_atr=0.25, stop_atr=2.00, target_atr=0.50)),
     ]
-    return [IntradayPropTrendParams(**base, **values) for _name, values in specs]
+    return [IntradayPropTrendParams(**{**base, **values}) for _name, values in specs]
 
 
 def candidate_name(params: IntradayPropTrendParams) -> str:
     return (
         f"{params.trigger_mode}_f{params.trend_fast}_s{params.trend_slow}_rsi{params.rsi_long_threshold:g}_"
+        f"pb{params.pullback_atr:g}_"
         f"sl{params.stop_atr:g}_tp{params.target_atr:g}"
     )
 
@@ -312,7 +330,7 @@ def run_research(symbols: Sequence[str], simulations: int = 1000, seed: int = 42
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--symbols", nargs="+", default=list(DEFAULT_UNIVERSE))
+    parser.add_argument("--symbols", nargs="+", default=list(RESEARCH_UNIVERSE))
     parser.add_argument("--simulations", type=int, default=1000)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--output", type=Path, default=None)

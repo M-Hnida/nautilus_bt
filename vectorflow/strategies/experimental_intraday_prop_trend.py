@@ -24,6 +24,9 @@ import numpy as np
 import pandas as pd
 import vectorbt as vbt
 
+from vectorflow.core.data_loader import resample_panels
+from vectorflow.strategies.daily_multi_factor import compute_target_allocations
+from vectorflow.strategies.residual_fip_multi_factor import compute_residual_fip_scores
 from vectorflow.validation.funding_ledger import aggregate_funding_rates, funding_adjusted_closes
 
 
@@ -50,6 +53,13 @@ class IntradayPropTrendParams:
     target_atr: float = 0.5
     volume_window: int = 28
     volume_ratio_min: float = 1.0
+    session_mode: str = "relative_hour"
+    session_hours: int = 8
+    session_lookback: int = 14
+    max_entries_per_day: int = 1
+    allow_shorts: bool = True
+    asset_gate_mode: str = "none"
+    asset_gate_top_n: int = 4
     position_pct: float = 0.04
     flat_hour_utc: int = 22
 
@@ -163,6 +173,107 @@ def _causal_session_volume_ratio(volume: pd.DataFrame, window: int) -> pd.DataFr
     return volume / baseline.replace(0.0, np.nan)
 
 
+def _causal_top_volume_session_gate(
+    volume: pd.DataFrame,
+    session_hours: int,
+    lookback_days: int,
+) -> pd.DataFrame:
+    """Trade only the session expected to have the most volume.
+
+    For each UTC day and asset, the selected session is the argmax of rolling
+    medians built from *prior completed days*.  The current day's session
+    volume is never used to choose its own gate.
+    """
+
+    if not 1 <= session_hours <= 24 or 24 % session_hours != 0:
+        raise ValueError("session_hours must divide 24")
+    if lookback_days < 2:
+        raise ValueError("session_lookback must be at least 2 days")
+
+    day_keys = pd.Series(volume.index.normalize(), index=volume.index)
+    session_keys = pd.Series(volume.index.hour // session_hours, index=volume.index)
+    days = pd.DatetimeIndex(day_keys.unique()).sort_values()
+    n_sessions = 24 // session_hours
+    gate = pd.DataFrame(False, index=volume.index, columns=volume.columns)
+    min_periods = max(3, lookback_days // 2)
+
+    for symbol in volume.columns:
+        totals = volume[symbol].groupby([day_keys, session_keys]).sum()
+        expected = pd.DataFrame(index=days, columns=range(n_sessions), dtype=float)
+        for session in range(n_sessions):
+            if session in totals.index.get_level_values(1):
+                history = totals.xs(session, level=1).reindex(days)
+            else:
+                history = pd.Series(index=days, dtype=float)
+            expected[session] = history.shift(1).rolling(
+                lookback_days, min_periods=min_periods
+            ).median()
+        has_history = expected.notna().any(axis=1)
+        selected = expected.fillna(-np.inf).idxmax(axis=1).astype("Int64")
+        selected.loc[~has_history] = pd.NA
+        selected_for_bar = day_keys.map(selected)
+        gate[symbol] = session_keys.eq(selected_for_bar).fillna(False).to_numpy()
+    return gate
+
+
+def _limit_entries_per_day(mask: pd.DataFrame, maximum: int) -> pd.DataFrame:
+    """Keep only the first ``maximum`` candidate entries per asset/day."""
+
+    if maximum < 1:
+        return pd.DataFrame(False, index=mask.index, columns=mask.columns)
+    day_keys = pd.Series(mask.index.normalize(), index=mask.index)
+    ordinal = mask.astype(np.int8).groupby(day_keys).cumsum()
+    return mask & ordinal.le(maximum)
+
+
+def _causal_residual_fip_gate(
+    data: Mapping[str, pd.DataFrame] | pd.DataFrame,
+    hourly_index: pd.DatetimeIndex,
+    columns: pd.Index,
+    top_n: int,
+) -> pd.DataFrame:
+    """Map yesterday's daily Residual-FIP allocation to today's hourly bars."""
+
+    if top_n < 1:
+        return pd.DataFrame(False, index=hourly_index, columns=columns)
+    panels = resample_panels(data, "1D")
+    scores = compute_residual_fip_scores(
+        panels["close"], panels["volume"], panels["funding"],
+        {
+            "top_assets_count": top_n,
+            "use_correlation_governor": True,
+            "use_orthogonal_bear_sleeve": False,
+        },
+    )
+    daily_allocations = compute_target_allocations(
+        closes=panels["close"],
+        composite_scores=scores,
+        top_assets_count=top_n,
+        volatility_window=20,
+        btc_regime_window=50,
+        bars_per_day=1,
+        use_confidence_gate=True,
+        min_confidence=0.20,
+        allocation_method="sortino_risk_parity",
+        use_asset_trend_gate=True,
+        asset_trend_window=20,
+        use_dispersion_scaling=True,
+        dispersion_window=30,
+        dispersion_multiplier=0.18,
+        target_vol=0.15,
+        max_asset_weight=0.25,
+    )
+    # Daily decision at D's close becomes eligible on D+1.  Mapping the
+    # shifted daily gate to all hours of D+1 avoids using today's close.
+    shifted = daily_allocations.gt(0.0).shift(1).fillna(False)
+    hour_days = pd.Series(hourly_index.normalize(), index=hourly_index)
+    result = pd.DataFrame(False, index=hourly_index, columns=columns)
+    for symbol in columns:
+        if symbol in shifted.columns:
+            result[symbol] = hour_days.map(shifted[symbol]).fillna(False).to_numpy()
+    return result
+
+
 def build_intraday_prop_signals(
     data: Mapping[str, pd.DataFrame] | pd.DataFrame,
     params: Optional[IntradayPropTrendParams] = None,
@@ -170,7 +281,7 @@ def build_intraday_prop_signals(
     """Build raw indicators and one-bar-lagged trade signals."""
 
     p = params or IntradayPropTrendParams()
-    (opens, highs, lows, closes, volumes), _funding = _coerce_ohlcv(data)
+    (opens, highs, lows, closes, volumes), _fundings = _coerce_ohlcv(data)
 
     fast = _ema(closes, p.trend_fast)
     slow = _ema(closes, p.trend_slow)
@@ -181,7 +292,24 @@ def build_intraday_prop_signals(
 
     trend_long = fast.gt(slow) & fast.diff().gt(0.0)
     trend_short = fast.lt(slow) & fast.diff().lt(0.0)
-    liquid_session = volume_ratio.ge(p.volume_ratio_min)
+    relative_volume_gate = volume_ratio.ge(p.volume_ratio_min)
+    if p.session_mode == "relative_hour":
+        session_gate = relative_volume_gate
+    elif p.session_mode == "top_volume_session":
+        session_gate = _causal_top_volume_session_gate(
+            volumes, p.session_hours, p.session_lookback
+        ) & relative_volume_gate
+    else:
+        raise ValueError(f"Unsupported session_mode: {p.session_mode!r}")
+
+    if p.asset_gate_mode == "none":
+        asset_gate = pd.DataFrame(True, index=closes.index, columns=closes.columns)
+    elif p.asset_gate_mode == "residual_fip":
+        asset_gate = _causal_residual_fip_gate(
+            data, closes.index, closes.columns, p.asset_gate_top_n
+        )
+    else:
+        raise ValueError(f"Unsupported asset_gate_mode: {p.asset_gate_mode!r}")
     pullback_zone_long = rsi.le(p.rsi_long_threshold) & closes.le(
         pullback_mean - (p.pullback_atr * atr)
     )
@@ -202,8 +330,16 @@ def build_intraday_prop_signals(
     else:
         raise ValueError(f"Unsupported trigger_mode: {p.trigger_mode!r}")
 
-    raw_long = trend_long & liquid_session & pullback_long
-    raw_short = trend_short & liquid_session & pullback_short
+    raw_long = trend_long & session_gate & asset_gate & pullback_long
+    raw_short = trend_short & session_gate & asset_gate & pullback_short if p.allow_shorts else raw_long & False
+
+    # The attachment says "the highest-volume session", not "any hour whose
+    # volume exceeds a rolling threshold".  A single entry budget also prevents
+    # stop/target churn from turning a low-R:R idea into a fee strategy.
+    candidates = raw_long | raw_short
+    allowed = _limit_entries_per_day(candidates, p.max_entries_per_day)
+    raw_long = raw_long & allowed
+    raw_short = raw_short & allowed
 
     # A bar at flat_hour is the last decision point: an exit signal at t is
     # filled at t+1 open, which is before the next UTC day is traded.
@@ -250,6 +386,8 @@ def build_intraday_prop_signals(
             "rsi": rsi,
             "atr": atr,
             "volume_ratio": volume_ratio,
+            "session_gate": session_gate.astype(bool),
+            "asset_gate": asset_gate.astype(bool),
             "raw_long": raw_long.astype(bool),
             "raw_short": raw_short.astype(bool),
         },
@@ -283,8 +421,19 @@ def create_portfolio(
             }
         ).reindex(closes.index).fillna(0.0)
         execution_closes = funding_adjusted_closes(closes, per_settlement_funding)
+        # Keep order prices and OHLC marks in the same funding-adjusted price
+        # space.  Passing adjusted closes together with raw order prices would
+        # distort the intratrade mark path and fail to realize funding when a
+        # position is closed at the raw next-bar open.
+        funding_factor = execution_closes.div(closes.replace(0.0, np.nan)).fillna(1.0)
+        execution_opens = opens * funding_factor
+        execution_highs = highs * funding_factor
+        execution_lows = lows * funding_factor
     else:
         execution_closes = closes
+        execution_opens = opens
+        execution_highs = highs
+        execution_lows = lows
 
     portfolio = vbt.Portfolio.from_signals(
         close=execution_closes,
@@ -294,12 +443,12 @@ def create_portfolio(
         short_exits=signals.short_exits,
         size=float(p.position_pct),
         size_type="percent",
-        price=opens,
+        price=execution_opens,
         fees=float(fee_rate),
         slippage=float(slippage),
-        open=opens,
-        high=highs,
-        low=lows,
+        open=execution_opens,
+        high=execution_highs,
+        low=execution_lows,
         sl_stop=signals.stop_pct,
         tp_stop=signals.target_pct,
         stop_entry_price="price",
