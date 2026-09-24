@@ -1,0 +1,63 @@
+# EXPERIMENTAL run spec (vectorflow.sim). Not a production config (AGENTS.md Rule 7).
+# prop_firm_multi_factor signal under the Propr Classic 1-Step rules, parameters mirrored
+# from config/propr_classic_1step.yaml. Lot constraints are Bybit linear specs
+# (config/venues/bybit_linear.yaml); Propr executes on Hyperliquid, so lots are a proxy.
+strategy: prop_firm_multi_factor
+universe: [BTCUSDT, ETHUSDT, SOLUSDT, DOGEUSDT, AVAXUSDT, NEARUSDT, LINKUSDT, BNBUSDT, ADAUSDT, APTUSDT]
+initial_cash: 25000
+start: "2024-03-07"
+warmup_days: 180
+
+params:
+  rebalance_tolerance: 0.05
+  target_vol: 0.15
+  max_asset_weight: 0.25
+  lookback_fast: 3
+  lookback_slow: 14
+  trend_window: 30
+  funding_window: 3
+  volume_vol_window: 14
+  volatility_window: 20
+  btc_regime_window: 50
+  top_assets_count: 4
+  allocation_method: sortino_risk_parity
+  use_asset_trend_gate: true
+  asset_trend_window: 20
+  use_dispersion_scaling: true
+  dispersion_window: 30
+  dispersion_multiplier: 0.18
+  use_dynamic_ic: true
+  ic_lookback_days: 30
+  use_confidence_gate: true
+  min_confidence: 0.20
+  use_entropy_filter: false
+
+execution:
+  exec_timeframe: 1h
+  signal_timeframe: 1D
+  execution_delay_bars: 1
+  fee_rate: 0.00055
+  slippage_rate: 0.0001
+  use_funding: true
+
+sizing:
+  mode: cppi
+  cushion_multiplier: 5.0
+  gear_cap: 0.40
+
+deadband:
+  mode: l1
+  threshold: 0.02
+
+prop:
+  name: propr_classic_1step
+  max_loss_pct: 0.06
+  max_loss_type: static
+  daily_loss_pct: 0.03
+  daily_loss_basis: equity
+  daily_reset_tz: UTC
+  daily_reset_hour: 0
+  breaker_pct: 0.022
+  profit_target_pct: 0.10
+  halt_on_target: false
+  barrier_marking: intrabar_worst

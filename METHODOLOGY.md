@@ -210,17 +210,11 @@ same code, so the following have exactly one implementation:
 | Causality has two stages, and they are NOT interchangeable | (1) *selection*: the decision on bar t may only use information up to t-1; (2) *execution*: that decision fills at t+lag. Stage 1 must be applied at the decision point (e.g. before a monthly rebalance mask); stage 2 by `apply_execution_lag`. `execution_lag_bars=0` therefore means "causal selection, same-bar fill" (unrealistic), **never** "no lag at all". The only strategy that ever ran at a `lag=0` legacy baseline (`ts_momentum`) was retired on 2026-09-19 (§8.1.2); every registered strategy now runs at `lag=1`. |
 | The lag contract is enforced by test | `tests/test_execution_lag.py` | Asserts the helper's shift/zero-warmup semantics and that every registered trading strategy produces a **different** equity path at `lag` and `lag+1`. An inline-`.shift(1)` regression (which would silently disable the latency gate) fails this test. |
 | CPPI gear (`min(cap, m·cushion/equity)` + ratchet / vol-haircut overlays) | `vectorflow/core/cppi.py::compute_cppi_gear` | both `compute_propr_cppi_allocations`, `bybit_executor` |
-| Annualised Sharpe / Sortino / peak-to-trough MaxDD | `vectorflow/utils/stats.py` (explicit `ddof`) | `vectorflow/validation/*`, `hyperbot/validation/verification.py`, `hyperbot/backtest/cppi_harness.py` |
+| Annualised Sharpe / Sortino / peak-to-trough MaxDD | `vectorflow/utils/stats.py` (explicit `ddof`) | `vectorflow/validation/*`, `vectorflow/sim/policy.py`, `hyperbot/validation/verification.py` |
 | Perpetual funding: rate aggregation + charge on the deployed notional | `vectorflow/validation/funding_ledger.py` (`aggregate_funding_rates`, `funding_adjusted_closes`) | all 4 registered strategies (through the execution price series), plus `compute_funding_pnl` callers (`quant_validator`, `q_score`) |
 | OHLCV+funding panel extraction (resample, align, aggregate) | `vectorflow/core/data_loader.py::resample_panels` | all 4 registered strategies, through thin adapters (`extract_resampled_series`, `extract_aligned_panels`). The four per-strategy copies were where the funding factor-8 lived (§8.1.3). |
 | Block sign-flip null (Politis-White block length) | `vectorflow/validation/quant_validator.py::block_sign_flip_null` | `run_bootstrap_monte_carlo`, `hyperbot.validation.verification.run_block_sign_flip_null_test` |
-| Nautilus daily CPPI dispersion skeleton (buffers, once-per-day rebalance, SOD breaker, IOC deltas) | `hyperbot/strategies/cppi_dispersion_base.py` | `ProprCppiDispersionStrategy`, `ResidualFipDispersionStrategy` (config + `_compute_target_weights` hook only) |
-| Nautilus backtest wiring, daily net-liq equity sampling, research-parity check, artifact | `hyperbot/backtest/cppi_harness.py` (`CppiBacktestSpec`) | `propr_backtest.py`, `residual_fip_backtest.py` |
-
-Disclosed behaviour change: `propr_backtest` now samples equity through `DailyEquityRecorder`
-(true daily net liquidation) like `residual_fip_backtest`, instead of the sparse cash-balance
-`account_report`. Its ending equity / MaxDD / breach counts are therefore **not comparable**
-to artifacts produced before this change and must be regenerated before being cited.
+| Signal -> orders: sizing (fixed / CPPI), deadband, lot rounding, min notional, breaker, prop barriers, target | `vectorflow/sim/policy.py::ExecutionPolicy` | research simulator (`vectorflow/sim/simulator.py`) AND Nautilus (`hyperbot/strategies/target_weight.py`) -- see §9 |
 
 #### 8.1.2 Retired Strategies (falsification record, 2026-09-19)
 Five registered strategies were measured against each other over a common 700-day / 10-asset
@@ -240,7 +234,7 @@ history, and **no surviving configuration descends from them**.
 Removed with them: `hyperbot/strategies/{emerald_reversion,pca_sprinter}.py` (both imported the
 VectorFlow alpha core), `hyperbot/execution/nodes/` (empty afterwards) and
 `hyperbot/backtest/pca_backtest.py`. Prop-firm barriers did **not** leave the repo with them:
-`static_floor` and the SOD daily-loss breaker live in `hyperbot/strategies/cppi_dispersion_base.py`,
+`static_floor` and the SOD daily-loss breaker live in `vectorflow/sim/policy.py` (§9),
 and the +10% profit-target lock-in lives one layer down in
 `hyperbot/execution/venues/bybit_executor.py` (`target_profit_halt`) plus the monitoring account.
 What was lost is the *strategy-level* profit halt inside the Nautilus strategy, which is why the
@@ -308,3 +302,36 @@ End-to-end execution of this stack on a live strategy is reproducible via
 `reports/validation_integration_audit.json` (CPCV paths, DSR, PBO, signal IC/placebo,
 regime decomposition, parameter plateau, latency sweep, friction curve, stress shock).
 
+---
+
+## 9. Dual-Engine Architecture (`vectorflow/sim`, 2026-09-24)
+
+One `RunSpec` (`config/runs/*.yaml`: strategy + params, universe, window, execution, sizing,
+deadband, optional `prop`) drives both engines. Neither engine owns trading logic:
+
+| Layer | Single implementation | Contract |
+| :--- | :--- | :--- |
+| Market panel | `sim/market.py::load_market` | Bars aligned on the universe intersection, quantized to the Nautilus fixed-point grid (bit-identical in both engines), stamped at bar CLOSE. Lots from `config/venues/bybit_linear.yaml` (`scripts/fetch_venue_specs.py`); unknown symbols get a derived step, flagged `spec_source="derived"`. Funding: 8h block mean, settled at block start on the PRE-trade position. |
+| Signal | `sim/signals.py::SIGNALS` | `f(frames, params, signal_timeframe) -> unit weights` stamped at decision time; NaN row = hold. Must be prefix-invariant (`tests/test_sim_parity.py`). |
+| Decisions | `sim/policy.py::policy_step` (Numba kernel; `ExecutionPolicy` wraps it per bar for Nautilus) | Per execution-bar close: intrabar-worst + close marks -> barrier audit (old day) -> breaker -> daily reset -> target -> execute decision due `execution_delay_bars` later. Fills at that bar's close; costs = (fee + slippage) x notional. |
+| Research engine | `sim/simulator.py::run_simulation` | One compiled loop: funding -> `policy_step` -> NETTING `ledger_fill` (avg open px, realised PnL on reduce, fees + funding to balance). No fastmath; explicit left-to-right sums. CPPI arithmetic is `core/cppi.py::cppi_gear_kernel`, shared with the live executors. |
+| Challenge evaluation | `sim/challenge.py::evaluate_challenge_starts` | Fresh attempt every N days on the real path, run to pass / fail / data end; rates are frequencies over OVERLAPPING windows, not independent probabilities. Scorecard: `scripts/research/challenge_scorecard.py`. |
+| Event engine | `hyperbot/backtest/target_weight_harness.py::run_nautilus` | Same panel as Nautilus bars; costs as taker fee; funding via `FundingSettlementModule.pre_process` (before matching); strategy `target_weight.py` calls the same signal + policy (`precomputed` or `online`). |
+| Screen | `sim/simulator.py::run_vectorbt_screen` | vectorbt `from_orders`, fixed gear, no rounding / deadband / breaker / barriers. Ranking only, never a result. |
+
+Parity gate: `python -m hyperbot.validation.parity <spec>` -> `reports/parity_<spec>.json`; PASS requires
+equity gap <= 1e-6 x capital on every bar, identical fills, identical prop verdict, zero rejected orders.
+Measured on this tree: `ts_trend_4h` gap $1.0e-08 (302/302 fills); `propr_prop_firm_mf` gap $2.7e-07
+(764/764 fills, CPPI + breaker + barriers active); online signal recomputation reproduces the precomputed run.
+Numba port (2026-09-24) checked against the pure-Python reference on 3 workloads: identical fills and verdicts,
+equity gap <= $1.5e-07, commission rounding <= $1e-08, 67-83x faster.
+
+Nautilus fill semantics (verified in `nautilus_trader/backtest/engine.pyx`, v1.228): per data point the
+exchange processes the bar, then strategies see it, then commands drain -- a market order submitted in
+`on_bar` fills at that bar's close. A latency model does NOT give next-open fills (in-flight orders fill
+against whichever instruments' bars were processed first), hence the decision/delay/fill design above.
+
+Known limits: bar-close breaker (cannot react inside an execution bar; the intrabar-worst mark measures
+that exposure); no margin model in the research ledger (Nautilus rejections are counted and fail parity);
+no stop/limit orders yet; live executors (`bybit_executor`, `propr_executor`) still size through
+`compute_propr_cppi_allocations`, not `ExecutionPolicy`.

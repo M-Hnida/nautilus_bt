@@ -65,26 +65,14 @@ def extract_aligned_panels(
     return panels["close"], panels["high"], panels["low"], panels["funding"]
 
 
-def create_portfolio(
-    data: Union[pd.DataFrame, Dict[str, pd.DataFrame]],
-    params: Optional[Dict[str, Any]] = None,
-    **kwargs: Any,
-) -> vbt.Portfolio:
-    """
-    Instantiate VectorBT Portfolio for the Adaptive Trend & Mean Reversion Strategy.
-
-    Args:
-        data: Dict of DataFrames or single DataFrame
-        params: Strategy configuration dictionary
-        **kwargs: Additional arguments for vbt.Portfolio.from_orders
-
-    Returns:
-        vbt.Portfolio backtest instance
-    """
-    if params is None:
-        params = {}
-
-    timeframe = str(params.get("timeframe", DEFAULT_TIMEFRAME)).upper()
+def compute_adaptive_trend_weights(
+    closes: pd.DataFrame,
+    highs: pd.DataFrame,
+    lows: pd.DataFrame,
+    fundings: pd.DataFrame,
+    params: Dict[str, Any],
+) -> pd.DataFrame:
+    """Target weights (pre execution lag) on the given bar panels; shared by both engines."""
     gross_exposure = float(params.get("gross_exposure", DEFAULT_GROSS_EXPOSURE))
     top_assets_count = int(params.get("top_assets_count", DEFAULT_TOP_ASSETS_COUNT))
     kalman_q = float(params.get("kalman_q_ratio", DEFAULT_KALMAN_Q_RATIO))
@@ -94,11 +82,7 @@ def create_portfolio(
     flush_share = float(params.get("flush_allocation_share", DEFAULT_FLUSH_ALLOCATION_SHARE))
     macro_window = int(params.get("macro_regime_window", DEFAULT_MACRO_REGIME_WINDOW))
     rebalance_tolerance = float(params.get("rebalance_tolerance", DEFAULT_REBALANCE_TOLERANCE))
-    fee_rate = float(params.get("fee_rate", DEFAULT_FEE_RATE))
-    slippage = float(params.get("slippage", DEFAULT_SLIPPAGE))
-    initial_cash = float(params.get("initial_cash", DEFAULT_INITIAL_CASH))
 
-    closes, highs, lows, fundings = extract_aligned_panels(data, timeframe=timeframe)
     asset_names = list(closes.columns)
     asset_returns = closes.pct_change().fillna(0.0)
 
@@ -161,6 +145,35 @@ def create_portfolio(
 
     # 7. Robert Carver Inertia Deadband churn filter
     buffered_weights = apply_inertia_deadband(combined_weights, tolerance=rebalance_tolerance)
+    return buffered_weights
+
+
+def create_portfolio(
+    data: Union[pd.DataFrame, Dict[str, pd.DataFrame]],
+    params: Optional[Dict[str, Any]] = None,
+    **kwargs: Any,
+) -> vbt.Portfolio:
+    """
+    Instantiate VectorBT Portfolio for the Adaptive Trend & Mean Reversion Strategy.
+
+    Args:
+        data: Dict of DataFrames or single DataFrame
+        params: Strategy configuration dictionary
+        **kwargs: Additional arguments for vbt.Portfolio.from_orders
+
+    Returns:
+        vbt.Portfolio backtest instance
+    """
+    if params is None:
+        params = {}
+
+    timeframe = str(params.get("timeframe", DEFAULT_TIMEFRAME)).upper()
+    fee_rate = float(params.get("fee_rate", DEFAULT_FEE_RATE))
+    slippage = float(params.get("slippage", DEFAULT_SLIPPAGE))
+    initial_cash = float(params.get("initial_cash", DEFAULT_INITIAL_CASH))
+
+    closes, highs, lows, fundings = extract_aligned_panels(data, timeframe=timeframe)
+    buffered_weights = compute_adaptive_trend_weights(closes, highs, lows, fundings, params)
 
     # 8. Strictly Causal Execution Lag: Decisions at close t fill at bar t+1
     causal_executed_weights = apply_execution_lag(buffered_weights, params)

@@ -10,8 +10,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from hyperbot.backtest.cppi_harness import PROPR_CAPITAL
 from hyperbot.validation.verification import (
+    DEFAULT_INITIAL_CAPITAL,
     calculate_performance_metrics,
     run_block_permutation_test,
     run_chronological_oos_evaluation,
@@ -24,15 +24,15 @@ def synthetic_equity_series() -> pd.Series:
     """Generate 100 days of synthetic daily equity with positive drift."""
     rng = np.random.default_rng(42)
     daily_rets = rng.normal(loc=0.001, scale=0.01, size=100)
-    equity_values = PROPR_CAPITAL * np.cumprod(1.0 + daily_rets)
+    equity_values = DEFAULT_INITIAL_CAPITAL * np.cumprod(1.0 + daily_rets)
     dates = pd.date_range(start="2023-01-01", periods=100, freq="1D", tz="UTC")
     return pd.Series(equity_values, index=dates, name="equity")
 
 
 def test_calculate_performance_metrics(synthetic_equity_series: pd.Series):
     """Verify standard risk and return metric calculations."""
-    metrics = calculate_performance_metrics(synthetic_equity_series, initial_capital=PROPR_CAPITAL)
-    assert metrics["initial_capital"] == PROPR_CAPITAL
+    metrics = calculate_performance_metrics(synthetic_equity_series, initial_capital=DEFAULT_INITIAL_CAPITAL)
+    assert metrics["initial_capital"] == DEFAULT_INITIAL_CAPITAL
     assert metrics["ending_equity"] == pytest.approx(synthetic_equity_series.iloc[-1])
     assert metrics["sharpe_ratio"] > 0.0
     assert 0.0 <= metrics["max_drawdown"] <= 1.0
@@ -61,7 +61,7 @@ def test_run_block_permutation_test(synthetic_equity_series: pd.Series):
 
 def test_run_chronological_oos_evaluation(synthetic_equity_series: pd.Series):
     """Verify 70/30 chronological train/test split and stability ratio."""
-    oos = run_chronological_oos_evaluation(synthetic_equity_series, oos_ratio=0.30, initial_capital=PROPR_CAPITAL)
+    oos = run_chronological_oos_evaluation(synthetic_equity_series, oos_ratio=0.30, initial_capital=DEFAULT_INITIAL_CAPITAL)
 
     assert oos["split_ratio"] == 0.30
     assert "in_sample" in oos
@@ -97,7 +97,7 @@ def test_generate_verification_dashboard(tmp_path: Path, synthetic_equity_series
         perm_results=perm_results,
         oos_results=oos_results,
         output_html_path=out_file,
-        initial_capital=PROPR_CAPITAL,
+        initial_capital=DEFAULT_INITIAL_CAPITAL,
     )
 
     assert fig is not None

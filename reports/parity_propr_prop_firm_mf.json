@@ -1,0 +1,160 @@
+{
+  "run": "propr_prop_firm_mf",
+  "strategy": "prop_firm_multi_factor",
+  "window": [
+    "2023-09-09 01:00:00+00:00",
+    "2026-09-07 01:00:00+00:00"
+  ],
+  "trade_start": "2024-03-07 00:00:00+00:00",
+  "signal_mode": "online",
+  "instrument_spec_sources": {
+    "BTCUSDT": "venue_file",
+    "ETHUSDT": "venue_file",
+    "SOLUSDT": "venue_file",
+    "DOGEUSDT": "venue_file",
+    "AVAXUSDT": "venue_file",
+    "NEARUSDT": "venue_file",
+    "LINKUSDT": "venue_file",
+    "BNBUSDT": "venue_file",
+    "ADAUSDT": "venue_file",
+    "APTUSDT": "venue_file"
+  },
+  "parity": {
+    "verdict": "PASS",
+    "checks": {
+      "equity_path": true,
+      "fills_matched": true,
+      "fill_quantities": true,
+      "fill_prices": true,
+      "prop_verdict": true,
+      "no_rejected_orders": true
+    },
+    "max_equity_gap_usd": 2.73979821940884e-07,
+    "equity_tolerance_usd": 0.024999999999999998,
+    "bars_missing_in_one_engine": 0,
+    "fills": {
+      "research": 764,
+      "nautilus": 764,
+      "unmatched": 0,
+      "max_qty_gap": 0.0,
+      "max_price_gap": 0.0
+    },
+    "commission_gap_usd": -2.500000277905201e-07,
+    "funding_gap_usd": 0.0
+  },
+  "research": {
+    "initial_cash": 25000.0,
+    "final_equity": 28175.769641560008,
+    "total_return": 0.12703078566240023,
+    "sharpe": 0.7637303615453794,
+    "sortino": 0.6530495408555427,
+    "max_drawdown_daily": 0.056616077668174905,
+    "max_drawdown_bar": 0.057679809941092015,
+    "worst_day_close": -0.023587831587493224,
+    "worst_day_intrabar": -0.06437410666895604,
+    "min_equity_close": 24335.807626290036,
+    "min_equity_intrabar": 24321.12020230002,
+    "mean_gross_exposure": 0.049269837991229165,
+    "rebalances": 245,
+    "breaker_triggers": 2,
+    "n_days": 915,
+    "prop": {
+      "rules": "propr_classic_1step",
+      "status": "failed",
+      "fail_reason": "daily_loss",
+      "fail_ts": "2025-10-10T22:00:00+00:00",
+      "pass_ts": "2024-11-22T16:00:00+00:00",
+      "days_to_pass": 260.6666666666667,
+      "barrier_marking": "intrabar_worst"
+    },
+    "engine": "research",
+    "n_fills": 764,
+    "traded_notional": 620279.1948500001,
+    "total_commission": 403.18147720999997,
+    "total_funding": -231.19017923,
+    "execution_delay_bars": 1,
+    "execution_label": "causal"
+  },
+  "nautilus": {
+    "initial_cash": 25000.0,
+    "final_equity": 28175.7696413,
+    "total_return": 0.1270307856520001,
+    "sharpe": 0.7637303614855027,
+    "sortino": 0.6530495408040153,
+    "max_drawdown_daily": 0.05661607767015597,
+    "max_drawdown_bar": 0.057679809943461294,
+    "worst_day_close": -0.023587831587889463,
+    "worst_day_intrabar": -0.06437410666931365,
+    "min_equity_close": 24335.80762621,
+    "min_equity_intrabar": 24321.12020219711,
+    "mean_gross_exposure": 0.04926983799149218,
+    "rebalances": 245,
+    "breaker_triggers": 2,
+    "n_days": 915,
+    "prop": {
+      "rules": "propr_classic_1step",
+      "status": "failed",
+      "fail_reason": "daily_loss",
+      "fail_ts": "2025-10-10T22:00:00+00:00",
+      "pass_ts": "2024-11-22T16:00:00+00:00",
+      "days_to_pass": 260.6666666666667,
+      "barrier_marking": "intrabar_worst"
+    },
+    "engine": "nautilus",
+    "n_fills": 764,
+    "traded_notional": 620279.1948500001,
+    "total_commission": 403.18147746,
+    "total_funding": -231.19017923,
+    "execution_delay_bars": 1,
+    "execution_label": "causal",
+    "signal_mode": "online",
+    "orders_denied_or_rejected": 0
+  },
+  "vectorbt_screen": {
+    "final_equity": 29564.308993953673,
+    "total_return": 0.182572359758147,
+    "sharpe": 1.1286428421151886,
+    "max_drawdown_daily": 0.05166000904127163,
+    "n_orders": 1554,
+    "gear": 0.3,
+    "not_modelled": [
+      "equity-path sizing (CPPI uses initial gear)",
+      "lot rounding",
+      "min notional",
+      "deadband",
+      "breaker",
+      "prop barriers"
+    ]
+  },
+  "events": [
+    {
+      "ts": "2024-03-07 00:00:00+00:00",
+      "event": "start",
+      "equity": 25000.0
+    },
+    {
+      "ts": "2024-11-22 16:00:00+00:00",
+      "event": "passed",
+      "equity": 27514.179970460027
+    },
+    {
+      "ts": "2024-12-09 21:00:00+00:00",
+      "event": "breaker",
+      "equity": 27856.844214370027,
+      "sod": 28852.236662970005
+    },
+    {
+      "ts": "2025-07-23 17:00:00+00:00",
+      "event": "breaker",
+      "equity": 28511.448396149983,
+      "sod": 28852.236662970005
+    },
+    {
+      "ts": "2025-10-10 22:00:00+00:00",
+      "event": "failed",
+      "reason": "daily_loss",
+      "equity": 28177.53522639001,
+      "sod": 28852.236662970005
+    }
+  ]
+}

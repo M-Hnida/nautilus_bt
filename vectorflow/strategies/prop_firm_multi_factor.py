@@ -61,43 +61,14 @@ DEFAULT_DAILY_LOSS_LIMIT: float = 0.03           # 3% daily loss of start-of-day
 DEFAULT_CONSISTENCY_LIMIT: float = 0.40          # 40%
 
 
-def create_portfolio(
-    data: Union[pd.DataFrame, Dict[str, pd.DataFrame]],
-    params: Optional[Dict[str, Any]] = None,
-    use_intraday_barriers: bool = False,
-    hourly_data: Optional[Dict[str, pd.DataFrame]] = None,
-    **kwargs: Any,
-) -> vbt.Portfolio:
-    """
-    Instantiate VectorBT Portfolio for Prop Firm Multi-Factor Strategy.
-    Enforces Sortino downside risk parity, asset trend gate, dispersion scaling,
-    and conservative gross exposure scaling.
-
-    When ``use_intraday_barriers=True`` and ``hourly_data`` (dict of
-    symbol -> hourly OHLC DataFrame) is provided, the hourly bracket path is
-    simulated via vectorflow.validation.intraday_brackets (lazy import: that
-    module imports this one for constants, so a top-level import would be
-    circular) and attached as ``portfolio._bracket_simulation`` plus the
-    CPPI ``portfolio._barrier_verdict``. Daily-bar ``from_orders`` behavior is
-    unchanged (no sl_stop/tp_stop: VectorBT fills at the close and cannot
-    model intraday touches; enforcement lives in the hourly path and in
-    evaluate_prop_firm_compliance).
-
-    When ``use_funding=True``, daily funding P&L (equity-fraction units) is
-    computed from the daily-summed funding rates and stored as
-    ``portfolio._funding_pnl``.
-    """
-    if params is None:
-        params = {}
-
-    gross_exposure_scale = float(params.get("gross_exposure_scale", DEFAULT_PROP_GROSS_EXPOSURE_SCALE))
+def compute_prop_unit_allocations(
+    closes: pd.DataFrame,
+    volumes: pd.DataFrame,
+    fundings: pd.DataFrame,
+    params: Dict[str, Any],
+) -> pd.DataFrame:
+    """Unit allocations (pre sizing, pre execution lag); shared by both engines."""
     rebalance_tolerance = float(params.get("rebalance_tolerance", DEFAULT_PROP_REBALANCE_TOLERANCE))
-    initial_cash = float(params.get("initial_cash", DEFAULT_PROP_CAPITAL))
-    fee_rate = float(params.get("fee_rate", DEFAULT_SLIGHT_FEE))
-    slippage_rate = float(params.get("slippage", DEFAULT_SLIGHT_SLIPPAGE))
-    timeframe = str(params.get("timeframe", "1D")).upper()
-
-    closes, volumes, fundings = extract_resampled_series(data, timeframe=timeframe)
 
     # 1. Compute multi-factor scores with Bayesian Shrunk IC
     composite_scores = compute_composite_scores(
@@ -137,6 +108,48 @@ def create_portfolio(
 
     # 3. Apply tolerance band to avoid friction
     buffered_allocations = apply_tolerance_band(raw_allocations, tolerance_band=rebalance_tolerance)
+    return buffered_allocations
+
+
+def create_portfolio(
+    data: Union[pd.DataFrame, Dict[str, pd.DataFrame]],
+    params: Optional[Dict[str, Any]] = None,
+    use_intraday_barriers: bool = False,
+    hourly_data: Optional[Dict[str, pd.DataFrame]] = None,
+    **kwargs: Any,
+) -> vbt.Portfolio:
+    """
+    Instantiate VectorBT Portfolio for Prop Firm Multi-Factor Strategy.
+    Enforces Sortino downside risk parity, asset trend gate, dispersion scaling,
+    and conservative gross exposure scaling.
+
+    When ``use_intraday_barriers=True`` and ``hourly_data`` (dict of
+    symbol -> hourly OHLC DataFrame) is provided, the hourly bracket path is
+    simulated via vectorflow.validation.intraday_brackets (lazy import: that
+    module imports this one for constants, so a top-level import would be
+    circular) and attached as ``portfolio._bracket_simulation`` plus the
+    CPPI ``portfolio._barrier_verdict``. Daily-bar ``from_orders`` behavior is
+    unchanged (no sl_stop/tp_stop: VectorBT fills at the close and cannot
+    model intraday touches; enforcement lives in the hourly path and in
+    evaluate_prop_firm_compliance).
+
+    When ``use_funding=True``, daily funding P&L (equity-fraction units) is
+    computed from the daily-summed funding rates and stored as
+    ``portfolio._funding_pnl``.
+    """
+    if params is None:
+        params = {}
+
+    gross_exposure_scale = float(params.get("gross_exposure_scale", DEFAULT_PROP_GROSS_EXPOSURE_SCALE))
+    rebalance_tolerance = float(params.get("rebalance_tolerance", DEFAULT_PROP_REBALANCE_TOLERANCE))
+    initial_cash = float(params.get("initial_cash", DEFAULT_PROP_CAPITAL))
+    fee_rate = float(params.get("fee_rate", DEFAULT_SLIGHT_FEE))
+    slippage_rate = float(params.get("slippage", DEFAULT_SLIGHT_SLIPPAGE))
+    timeframe = str(params.get("timeframe", "1D")).upper()
+
+    closes, volumes, fundings = extract_resampled_series(data, timeframe=timeframe)
+
+    buffered_allocations = compute_prop_unit_allocations(closes, volumes, fundings, params)
 
     # 5. Scale allocations for prop firm risk budget (Constant or CPPI Dynamic Cushion Scaling)
     cppi_config = params.get("cppi")

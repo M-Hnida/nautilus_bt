@@ -23,10 +23,6 @@ from vectorflow.strategies.residual_fip_multi_factor import (
     compute_residual_momentum_rank,
     create_portfolio,
 )
-from hyperbot.strategies import (
-    ResidualFipDispersionStrategy,
-    ResidualFipStrategyConfig,
-)
 
 
 @pytest.fixture
@@ -174,31 +170,3 @@ def test_compute_propr_cppi_allocations_cap(synthetic_market_data):
     )
     total_exposure = sum(abs(w) for w in weights_high.values())
     assert total_exposure <= 0.4000001
-
-
-def test_hyperbot_nautilus_strategy_instantiation():
-    """Verifies ResidualFipDispersionStrategy can be configured and instantiated."""
-    cfg = ResidualFipStrategyConfig(
-        instrument_ids=("BTCUSDT-PERP.HYPERLIQUID", "ETHUSDT-PERP.HYPERLIQUID"),
-        venue="HYPERLIQUID",
-        initial_capital=25000.0,
-    )
-    strat = ResidualFipDispersionStrategy(cfg)
-    assert strat is not None
-    assert strat.sod_equity == 25000.0
-    assert not strat.emergency_halt
-
-
-def test_hyperbot_zero_qty_safety():
-    """Verifies that microscopic delta notional does not produce invalid 0.0 quantity orders."""
-    cfg = ResidualFipStrategyConfig(
-        instrument_ids=("BTCUSDT-PERP.HYPERLIQUID",),
-        venue="HYPERLIQUID",
-        initial_capital=25000.0,
-    )
-    strat = ResidualFipDispersionStrategy(cfg)
-    # Even if cache returns None for unknown instrument, method returns safely
-    from nautilus_trader.model.identifiers import InstrumentId
-    strat._submit_target_delta(InstrumentId.from_str("BTCUSDT-PERP.HYPERLIQUID"), delta_notional=0.000001)
-    assert True
-

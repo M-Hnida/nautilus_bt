@@ -1,0 +1,177 @@
+source: https://api.bybit.com/v5/market/instruments-info?category=linear
+fetched_utc: '2026-09-24T20:32:46+00:00'
+symbols:
+  AAVEUSDT:
+    qty_step: 0.01
+    min_qty: 0.01
+    min_notional: 5.0
+    tick_size: 0.01
+    max_leverage: 75.0
+  ADAUSDT:
+    qty_step: 1.0
+    min_qty: 1.0
+    min_notional: 5.0
+    tick_size: 0.0001
+    max_leverage: 75.0
+  APTUSDT:
+    qty_step: 0.01
+    min_qty: 0.01
+    min_notional: 5.0
+    tick_size: 0.0001
+    max_leverage: 50.0
+  ARBUSDT:
+    qty_step: 0.1
+    min_qty: 0.1
+    min_notional: 5.0
+    tick_size: 1.0e-05
+    max_leverage: 50.0
+  ATOMUSDT:
+    qty_step: 0.1
+    min_qty: 0.1
+    min_notional: 5.0
+    tick_size: 0.001
+    max_leverage: 75.0
+  AVAXUSDT:
+    qty_step: 0.1
+    min_qty: 0.1
+    min_notional: 5.0
+    tick_size: 0.001
+    max_leverage: 75.0
+  BCHUSDT:
+    qty_step: 0.01
+    min_qty: 0.01
+    min_notional: 5.0
+    tick_size: 0.1
+    max_leverage: 75.0
+  BNBUSDT:
+    qty_step: 0.01
+    min_qty: 0.01
+    min_notional: 5.0
+    tick_size: 0.1
+    max_leverage: 75.0
+  BTCUSDT:
+    qty_step: 0.001
+    min_qty: 0.001
+    min_notional: 5.0
+    tick_size: 0.1
+    max_leverage: 150.0
+  DOGEUSDT:
+    qty_step: 1.0
+    min_qty: 1.0
+    min_notional: 5.0
+    tick_size: 1.0e-05
+    max_leverage: 75.0
+  DOTUSDT:
+    qty_step: 0.1
+    min_qty: 0.1
+    min_notional: 5.0
+    tick_size: 0.0001
+    max_leverage: 75.0
+  ETHUSDT:
+    qty_step: 0.01
+    min_qty: 0.01
+    min_notional: 5.0
+    tick_size: 0.01
+    max_leverage: 150.0
+  FILUSDT:
+    qty_step: 0.1
+    min_qty: 0.1
+    min_notional: 5.0
+    tick_size: 0.0001
+    max_leverage: 25.0
+  INJUSDT:
+    qty_step: 0.1
+    min_qty: 0.1
+    min_notional: 5.0
+    tick_size: 0.001
+    max_leverage: 50.0
+  LDOUSDT:
+    qty_step: 0.1
+    min_qty: 0.1
+    min_notional: 5.0
+    tick_size: 0.0001
+    max_leverage: 50.0
+  LINKUSDT:
+    qty_step: 0.1
+    min_qty: 0.1
+    min_notional: 5.0
+    tick_size: 0.001
+    max_leverage: 75.0
+  LTCUSDT:
+    qty_step: 0.1
+    min_qty: 0.1
+    min_notional: 5.0
+    tick_size: 0.01
+    max_leverage: 75.0
+  NEARUSDT:
+    qty_step: 0.1
+    min_qty: 0.1
+    min_notional: 5.0
+    tick_size: 0.001
+    max_leverage: 75.0
+  OPUSDT:
+    qty_step: 0.1
+    min_qty: 0.1
+    min_notional: 5.0
+    tick_size: 1.0e-05
+    max_leverage: 75.0
+  ORDIUSDT:
+    qty_step: 0.01
+    min_qty: 0.01
+    min_notional: 5.0
+    tick_size: 0.001
+    max_leverage: 50.0
+  RUNEUSDT:
+    qty_step: 0.1
+    min_qty: 0.1
+    min_notional: 5.0
+    tick_size: 0.0001
+    max_leverage: 75.0
+  SEIUSDT:
+    qty_step: 1.0
+    min_qty: 1.0
+    min_notional: 5.0
+    tick_size: 1.0e-05
+    max_leverage: 50.0
+  SOLUSDT:
+    qty_step: 0.1
+    min_qty: 0.1
+    min_notional: 5.0
+    tick_size: 0.01
+    max_leverage: 100.0
+  SUIUSDT:
+    qty_step: 10.0
+    min_qty: 10.0
+    min_notional: 5.0
+    tick_size: 0.0001
+    max_leverage: 50.0
+  TIAUSDT:
+    qty_step: 0.1
+    min_qty: 0.1
+    min_notional: 5.0
+    tick_size: 0.0001
+    max_leverage: 50.0
+  TRXUSDT:
+    qty_step: 1.0
+    min_qty: 1.0
+    min_notional: 5.0
+    tick_size: 0.0001
+    max_leverage: 75.0
+  UNIUSDT:
+    qty_step: 0.1
+    min_qty: 0.1
+    min_notional: 5.0
+    tick_size: 0.001
+    max_leverage: 75.0
+  WIFUSDT:
+    qty_step: 1.0
+    min_qty: 1.0
+    min_notional: 5.0
+    tick_size: 0.0001
+    max_leverage: 50.0
+  XRPUSDT:
+    qty_step: 0.1
+    min_qty: 0.1
+    min_notional: 5.0
+    tick_size: 0.0001
+    max_leverage: 100.0

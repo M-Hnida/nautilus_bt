@@ -21,7 +21,7 @@ Plus a walk-forward model-selection study over candidate factor sets:
 
 Engines:
   vbt      - vectorbt via backtest.runner (works for every registered strategy)
-  nautilus - NautilusTrader event-driven engine (currently residual_fip only)
+  nautilus - NautilusTrader on a vectorflow.sim run spec (--spec config/runs/<name>)
 
 Statistical work is delegated to vectorflow.validation.oos_suite, which itself
 delegates bootstrap/barrier simulation to the repo's audited quant_validator
@@ -54,8 +54,6 @@ from vectorflow.visualization.validation_plots import (
     plot_walk_forward_selection,
 )
 
-NAUTILUS_SUPPORTED = {"residual_fip_multi_factor"}
-
 # Candidate factor sets for the walk-forward study (leave-one-out on the base composite).
 WALKFORWARD_CANDIDATES: Dict[str, Optional[dict]] = {
     "baseline": None,
@@ -83,12 +81,16 @@ def vectorbt_returns(strategy: str, overrides: Optional[dict] = None) -> Tuple[p
     return daily_returns_from_equity(result.equity_series), "vectorbt"
 
 
-def nautilus_returns(capital: float = 25000.0, gear_cap: float = 0.40) -> Tuple[pd.Series, str]:
-    """Daily returns from the NautilusTrader event-driven engine."""
-    from hyperbot.backtest.residual_fip_backtest import run_residual_fip_nautilus_backtest
+def nautilus_returns(spec_name: str) -> Tuple[pd.Series, str]:
+    """Daily returns from the NautilusTrader event-driven engine for a run spec."""
+    from hyperbot.backtest.target_weight_harness import run_nautilus
+    from vectorflow.sim import load_run_spec
 
-    res = run_residual_fip_nautilus_backtest(capital=capital, gear_cap=gear_cap)
-    return daily_returns_from_equity(res["equity_series"]), "nautilus"
+    spec = load_run_spec(spec_name)
+    equity = run_nautilus(spec).records["equity"]
+    if spec.trade_start is not None:
+        equity = equity[equity.index >= spec.trade_start]
+    return daily_returns_from_equity(equity), "nautilus"
 
 
 def _fmt(metrics: dict) -> str:
@@ -99,12 +101,12 @@ def _fmt(metrics: dict) -> str:
 
 
 def analyse_engine(strategy: str, engine: str, sims: int, horizon: int, seed: int,
-                   oos_fraction: float) -> Optional[dict]:
+                   oos_fraction: float, spec_name: Optional[str] = None) -> Optional[dict]:
     if engine == "nautilus":
-        if strategy not in NAUTILUS_SUPPORTED:
-            print(f"  [skip] no NautilusTrader backtest registered for '{strategy}'")
+        if spec_name is None:
+            print("  [skip] the nautilus engine needs --spec <config/runs name>")
             return None
-        returns, engine_label = nautilus_returns()
+        returns, engine_label = nautilus_returns(spec_name)
     else:
         returns, engine_label = vectorbt_returns(strategy)
 
@@ -190,6 +192,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--strategy", default="residual_fip_multi_factor")
     parser.add_argument("--engine", choices=["vbt", "nautilus", "both"], default="both")
+    parser.add_argument("--spec", default=None, help="run spec for the nautilus engine (config/runs/<name>)")
     parser.add_argument("--sims", type=int, default=2000)
     parser.add_argument("--horizon", type=int, default=365)
     parser.add_argument("--seed", type=int, default=42)
@@ -203,7 +206,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     engines = ["vbt", "nautilus"] if args.engine == "both" else [args.engine]
     for engine in engines:
-        analyse_engine(args.strategy, engine, args.sims, args.horizon, args.seed, args.oos_fraction)
+        analyse_engine(args.strategy, engine, args.sims, args.horizon, args.seed, args.oos_fraction, args.spec)
 
     if not args.skip_walkforward:
         run_walkforward_study(args.strategy, args.train_days, args.test_days, args.seed)

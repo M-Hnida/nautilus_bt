@@ -1,0 +1,80 @@
+"""Dual-engine contract for vectorflow.sim (AGENTS.md Rules 3 and 8).
+
+Real-path tests on the local data files: every registered signal must be causal
+(prefix-invariant), and the research simulator must reconcile with NautilusTrader bar by
+bar with the prop layer's branches (breaker, barrier, target) actually exercised.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from vectorflow.sim import SIGNALS, RunSpec, compute_signal, load_market, run_simulation
+from vectorflow.sim.simulator import ledger_fill
+
+UNIVERSE = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "DOGEUSDT", "LINKUSDT", "ADAUSDT"]
+
+
+@pytest.mark.parametrize("name", sorted(SIGNALS))
+def test_signal_is_prefix_invariant(name: str) -> None:
+    params = {"benchmark_symbol": "BTCUSDT"} if name == "residual_fip_multi_factor" else {}
+    spec = RunSpec(name="causality", strategy=name, params=params, universe=UNIVERSE,
+                   start="2025-03-01", end="2025-06-30", warmup_days=150)
+    market = load_market(spec)
+    full = compute_signal(name, market.frames(), params, "1D")
+    checkpoints = full.index[full.index >= spec.trade_start][::20]
+    assert len(checkpoints) >= 3
+    for ts in checkpoints:
+        upto = int(market.close_time.get_indexer([ts])[0]) + 1
+        truncated = compute_signal(name, market.frames(upto), params, "1D")
+        assert truncated.index[-1] == ts
+        np.testing.assert_array_equal(truncated.iloc[-1].to_numpy(), full.loc[ts].to_numpy())
+
+
+def test_engines_reconcile_with_prop_branches_exercised() -> None:
+    pytest.importorskip("nautilus_trader")
+    from hyperbot.backtest.target_weight_harness import run_nautilus
+    from hyperbot.validation.parity import compare_engines
+
+    # Tight limits so the breaker, a daily-loss barrier and the target all fire.
+    spec = RunSpec.model_validate({
+        "name": "parity_test", "strategy": "ts_trend", "params": {"fast_window": 5, "slow_window": 15},
+        "universe": ["BTCUSDT", "ETHUSDT", "SOLUSDT"], "initial_cash": 25_000,
+        "start": "2024-10-01", "end": "2025-04-30", "warmup_days": 40,
+        "sizing": {"mode": "cppi", "cushion_multiplier": 8.0, "gear_cap": 1.5},
+        "deadband": {"mode": "l1", "threshold": 0.02},
+        "prop": {"max_loss_pct": 0.10, "daily_loss_pct": 0.04, "breaker_pct": 0.01,
+                 "profit_target_pct": 0.05, "halt_on_target": False},
+    })
+    market = load_market(spec)
+    weights = compute_signal(spec.strategy, market.frames(), spec.params, "1D")
+    research = run_simulation(spec, market, weights)
+    nautilus = run_nautilus(spec, market, weights)
+
+    kinds = {e["event"] for e in research.events}
+    assert {"breaker", "passed", "failed"} <= kinds, kinds
+    report = compare_engines(research, nautilus, spec.initial_cash)
+    assert report["verdict"] == "PASS", report
+
+
+def test_netting_ledger_reduce_and_flip() -> None:
+    qty, avg = np.zeros(1), np.zeros(1)
+    balance, _ = ledger_fill(0, 2.0, 100.0, 0.001, qty, avg, 1000.0, 1_000.0)    # open long 2 @ 100, fee 0.2
+    balance, _ = ledger_fill(0, 1.0, 110.0, 0.001, qty, avg, 1000.0, balance)    # add 1 @ 110, fee 0.11
+    assert avg[0] == pytest.approx(310.0 / 3.0)
+    balance, _ = ledger_fill(0, -4.0, 120.0, 0.001, qty, avg, 1000.0, balance)   # close 3, flip short 1, fee 0.48
+    assert qty[0] == -1.0 and avg[0] == 120.0
+    assert balance == pytest.approx(1_000.0 - 0.2 - 0.11 - 0.48 + 3 * (120.0 - 310.0 / 3.0))
+    balance, _ = ledger_fill(0, 1.0, 90.0, 0.001, qty, avg, 1000.0, balance)     # close short: +30, fee 0.09
+    assert qty[0] == 0.0 and avg[0] == 0.0
+    assert balance == pytest.approx(1_000.0 - 0.88 + 50.0 + 30.0)
+
+
+def test_same_bar_execution_is_labelled() -> None:
+    spec = RunSpec(name="lag0", strategy="ts_trend", universe=["BTCUSDT"], start="2025-01-01",
+                   end="2025-02-28", warmup_days=60, execution={"execution_delay_bars": 0})
+    result = run_simulation(spec)
+    assert result.summary["execution_label"] == "UNREALISTIC (SAME-BAR LOOKAHEAD BIAS)"
+    assert isinstance(result.records.index, pd.DatetimeIndex)

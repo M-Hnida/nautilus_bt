@@ -1,5 +1,10 @@
 # Architecture Review — 2026-09-19
 
+> **Superseded in part (2026-09-24):** the Nautilus CPPI path described below
+> (`cppi_dispersion_base.py`, `cppi_harness.py`, per-strategy runners, `equity_recorder`) was
+> replaced by the generic dual-engine stack in `vectorflow/sim` + `hyperbot/strategies/target_weight.py`
+> and deleted. Current contract: `METHODOLOGY.md` §9.
+
 Scope: `vectorflow/` (VectorBT research), `hyperbot/` (NautilusTrader event-driven
 verification + live execution), `scripts/`, `tests/`, `config/`, docs. Every count
 below was measured on the working tree at review time (`find`/`grep`/`pytest`); nothing

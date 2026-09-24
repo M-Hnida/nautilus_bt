@@ -1,0 +1,29 @@
+# EXPERIMENTAL template: plain (non-prop) run on 4h signal bars, fixed gross scale.
+# Copy this file to start a new strategy: write the signal in vectorflow/sim/signals.py,
+# point `strategy:` at it, then `python -m vectorflow.sim <name> --screen`.
+strategy: ts_trend
+universe: [BTCUSDT, ETHUSDT, SOLUSDT]
+initial_cash: 10000
+start: "2024-06-01"
+warmup_days: 60
+
+params:
+  fast_window: 20
+  slow_window: 60
+  allow_short: false
+
+execution:
+  exec_timeframe: 1h
+  signal_timeframe: 4h
+  execution_delay_bars: 1
+  fee_rate: 0.00055
+  slippage_rate: 0.0001
+  use_funding: true
+
+sizing:
+  mode: fixed
+  gross_scale: 1.0
+
+deadband:
+  mode: per_asset
+  threshold: 0.05

@@ -49,8 +49,8 @@ graph TD
 - **Structure** :
   ```
   hyperbot/
-  ├── strategies/    # Stratégies natives Nautilus : base CPPI commune (cppi_dispersion_base.py), ProprCppi, ResidualFip
-  ├── backtest/      # Harness Nautilus commun (cppi_harness.py), runners par stratégie, equity recorder
+  ├── strategies/    # target_weight.py : stratégie Nautilus générique (signal + ExecutionPolicy partagés)
+  ├── backtest/      # target_weight_harness.py : backtest Nautilus de n'importe quel RunSpec
   ├── execution/     # Nœuds live (nodes/), venues Bybit V5 / Propr (venues/)
   ├── monitoring/    # Snapshot de compte, payout / risque de ruine
   └── validation/    # Vérification statistique des sorties Nautilus, réconciliation balance live
@@ -98,6 +98,12 @@ pip install -r requirements.txt
 
 ## Démarrage Rapide
 
+### Nouvelle stratégie en 3 étapes (moteur exact `vectorflow.sim`, METHODOLOGY §9)
+
+1. Écrire une fonction signal causale dans `vectorflow/sim/signals.py` (modèle : `ts_trend_signal`) et l'ajouter à `SIGNALS`.
+2. Copier `config/runs/ts_trend_4h.yaml`, pointer `strategy:` dessus ; ajouter un bloc `prop:` pour un challenge.
+3. `python -m vectorflow.sim <run> --screen` (itérer avec `--set clé=valeur`), puis `python -m hyperbot.validation.parity <run>`.
+
 ### Recherche & Backtest VectorFlow (Tier 1)
 
 ```bash
@@ -121,9 +127,10 @@ python -m vectorflow.validation residual_fip_multi_factor --simulations 1000
 # Dashboard de monitoring live en mode console (Rich TUI)
 python -m hyperbot.monitoring.account --equity 29715.35
 
-# Backtest natif événementiel NautilusTrader (harnais CPPI commun)
-python -m hyperbot.backtest.propr_backtest
-python -m hyperbot.backtest.residual_fip_backtest
+# Parité recherche vs NautilusTrader sur un RunSpec (config/runs/*.yaml)
+python -m hyperbot.validation.parity propr_prop_firm_mf
+# Suite de vérification (bootstrap stationnaire, OOS, null test) sur Nautilus
+python -m hyperbot.validation.verification propr_prop_firm_mf
 
 # Réconciliation live vs backtest théorique
 python -m hyperbot.validation.reconciliation --demo
@@ -144,7 +151,7 @@ Toutes les stratégies VectorFlow sont enregistrées statiquement dans le regist
 
 Cinq stratégies (`emerald_reversion`, `pca_dispersion`, `pivot_trend`, `ts_momentum`, `diversified_hold`) ont été **retirées** du registre après mesure : voir [`METHODOLOGY.md`](METHODOLOGY.md) §8.1.2 pour les chiffres de falsification et les artefacts concernés.
 
-Les stratégies d'exécution haute précision correspondantes pour NautilusTrader résident dans [`hyperbot/strategies/`](hyperbot/strategies/) (`propr_cppi_dispersion.py`, `residual_fip_dispersion.py`).
+Côté NautilusTrader, une seule stratégie générique ([`hyperbot/strategies/target_weight.py`](hyperbot/strategies/target_weight.py)) exécute n'importe quel signal de `vectorflow/sim/signals.py`.
 
 ---
 

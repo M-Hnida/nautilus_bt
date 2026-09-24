@@ -680,25 +680,13 @@ def apply_tolerance_band(
     return buffered_weights
 
 
-def create_portfolio(
-    data: Union[Dict[str, pd.DataFrame], pd.DataFrame],
-    params: Optional[Dict[str, Any]] = None,
-    **kwargs: Any,
-) -> vbt.Portfolio:
-    """
-    Build VectorBT Portfolio for Daily Multi-Factor Perpetual Dispersion Strategy.
-
-    Args:
-        data: Dict of asset DataFrames or multi-column price DataFrame
-        params: Strategy parameters dictionary
-        **kwargs: Additional parameters passed to Portfolio.from_orders
-
-    Returns:
-        vbt.Portfolio backtest instance
-    """
-    if params is None:
-        params = {}
-
+def compute_daily_multi_factor_allocations(
+    closes: pd.DataFrame,
+    volumes: pd.DataFrame,
+    fundings: pd.DataFrame,
+    params: Dict[str, Any],
+) -> pd.DataFrame:
+    """Target allocations (pre execution lag) on the given bar panels; shared by both engines."""
     # Extract parameters with validated defaults
     timeframe = str(params.get("timeframe", DEFAULT_TIMEFRAME)).lower()
     bars_per_day = TIMEFRAME_BARS_PER_DAY.get(timeframe, 1)
@@ -760,13 +748,6 @@ def create_portfolio(
     corr_window = max(2, corr_window_days * bars_per_day)
     gate_lookbacks = tuple(max(2, lookback * bars_per_day) for lookback in gate_lookback_days)
 
-    # Fee defaults
-    fee_rate = float(params.get("fee_rate", DEFAULT_SLIGHT_FEE))
-    slippage_rate = float(params.get("slippage", DEFAULT_SLIGHT_SLIPPAGE))
-    initial_cash = float(params.get("initial_cash", DEFAULT_INITIAL_CASH))
-
-    # Extract clean resampled series
-    closes, volumes, fundings = extract_resampled_series(data, timeframe=timeframe)
 
     min_required_bars = max(btc_regime_window, lookback_slow, volatility_window, ic_lookback_days) + 1
     if momentum_spec == "multi_horizon":
@@ -835,6 +816,37 @@ def create_portfolio(
     )
     if gross_exposure_scale != 1.0:
         buffered_allocations = buffered_allocations * gross_exposure_scale
+    return buffered_allocations
+
+
+def create_portfolio(
+    data: Union[Dict[str, pd.DataFrame], pd.DataFrame],
+    params: Optional[Dict[str, Any]] = None,
+    **kwargs: Any,
+) -> vbt.Portfolio:
+    """
+    Build VectorBT Portfolio for Daily Multi-Factor Perpetual Dispersion Strategy.
+
+    Args:
+        data: Dict of asset DataFrames or multi-column price DataFrame
+        params: Strategy parameters dictionary
+        **kwargs: Additional parameters passed to Portfolio.from_orders
+
+    Returns:
+        vbt.Portfolio backtest instance
+    """
+    if params is None:
+        params = {}
+
+    timeframe = str(params.get("timeframe", DEFAULT_TIMEFRAME)).lower()
+    # Fee defaults
+    fee_rate = float(params.get("fee_rate", DEFAULT_SLIGHT_FEE))
+    slippage_rate = float(params.get("slippage", DEFAULT_SLIGHT_SLIPPAGE))
+    initial_cash = float(params.get("initial_cash", DEFAULT_INITIAL_CASH))
+
+    # Extract clean resampled series
+    closes, volumes, fundings = extract_resampled_series(data, timeframe=timeframe)
+    buffered_allocations = compute_daily_multi_factor_allocations(closes, volumes, fundings, params)
 
     # 4. Causal execution lag: a target computed from bar t's close can only be
     #    filled at bar t+1's close (from_orders executes on the signal bar).

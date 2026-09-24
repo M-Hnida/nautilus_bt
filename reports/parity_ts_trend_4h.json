@@ -1,0 +1,111 @@
+{
+  "run": "ts_trend_4h",
+  "strategy": "ts_trend",
+  "window": [
+    "2024-04-02 01:00:00+00:00",
+    "2026-09-07 01:00:00+00:00"
+  ],
+  "trade_start": "2024-06-01 00:00:00+00:00",
+  "signal_mode": "precomputed",
+  "instrument_spec_sources": {
+    "BTCUSDT": "venue_file",
+    "ETHUSDT": "venue_file",
+    "SOLUSDT": "venue_file"
+  },
+  "parity": {
+    "verdict": "PASS",
+    "checks": {
+      "equity_path": true,
+      "fills_matched": true,
+      "fill_quantities": true,
+      "fill_prices": true,
+      "prop_verdict": true,
+      "no_rejected_orders": true
+    },
+    "max_equity_gap_usd": 1.0009898687712848e-08,
+    "equity_tolerance_usd": 0.01,
+    "bars_missing_in_one_engine": 0,
+    "fills": {
+      "research": 302,
+      "nautilus": 302,
+      "unmatched": 0,
+      "max_qty_gap": 0.0,
+      "max_price_gap": 0.0
+    },
+    "commission_gap_usd": -1.000012161966879e-08,
+    "funding_gap_usd": 0.0
+  },
+  "research": {
+    "initial_cash": 10000.0,
+    "final_equity": 10655.553279399996,
+    "total_return": 0.06555532793999963,
+    "sharpe": 0.2527026868327028,
+    "sortino": 0.32176022798664033,
+    "max_drawdown_daily": 0.32733818943509857,
+    "max_drawdown_bar": 0.36342404867675343,
+    "worst_day_close": -0.07533044015419055,
+    "worst_day_intrabar": -0.12005392705224871,
+    "min_equity_close": 7072.225158310001,
+    "min_equity_intrabar": 7043.343058310001,
+    "mean_gross_exposure": 0.4852917876188739,
+    "rebalances": 288,
+    "breaker_triggers": 0,
+    "n_days": 829,
+    "engine": "research",
+    "n_fills": 302,
+    "traded_notional": 859044.928,
+    "total_commission": 558.3792034999999,
+    "total_funding": -568.6987171000001,
+    "execution_delay_bars": 1,
+    "execution_label": "causal"
+  },
+  "nautilus": {
+    "initial_cash": 10000.0,
+    "final_equity": 10655.55327939,
+    "total_return": 0.06555532793899999,
+    "sharpe": 0.25270268683158,
+    "sortino": 0.321760227985083,
+    "max_drawdown_daily": 0.32733818943539666,
+    "max_drawdown_bar": 0.36342404867708056,
+    "worst_day_close": -0.07533044015427492,
+    "worst_day_intrabar": -0.12005392705236262,
+    "min_equity_close": 7072.2251583,
+    "min_equity_intrabar": 7043.3430583,
+    "mean_gross_exposure": 0.48529178761934794,
+    "rebalances": 288,
+    "breaker_triggers": 0,
+    "n_days": 829,
+    "engine": "nautilus",
+    "n_fills": 302,
+    "traded_notional": 859044.928,
+    "total_commission": 558.37920351,
+    "total_funding": -568.6987171000001,
+    "execution_delay_bars": 1,
+    "execution_label": "causal",
+    "signal_mode": "precomputed",
+    "orders_denied_or_rejected": 0
+  },
+  "vectorbt_screen": {
+    "final_equity": 10619.46022543601,
+    "total_return": 0.06194602254360104,
+    "sharpe": 0.2477694112192742,
+    "max_drawdown_daily": 0.3222219811799655,
+    "n_orders": 6695,
+    "gear": 1.0,
+    "not_modelled": [
+      "equity-path sizing (CPPI uses initial gear)",
+      "lot rounding",
+      "min notional",
+      "deadband",
+      "breaker",
+      "prop barriers"
+    ]
+  },
+  "events": [
+    {
+      "ts": "2024-06-01 00:00:00+00:00",
+      "event": "start",
+      "equity": 10000.0
+    }
+  ]
+}
