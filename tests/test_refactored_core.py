@@ -16,29 +16,29 @@ def test_paths_resolution():
     assert CONFIG_DIRECTORY.is_dir()
     assert (PROJECT_ROOT / "vectorflow").is_dir()
 
-    # Verify adaptive_trend_reversion config path resolves
-    config_path = get_config_path("adaptive_trend_reversion")
+    # Verify a registered config path resolves
+    config_path = get_config_path("daily_multi_factor")
     assert config_path.is_file()
 
 
 def test_config_manager_loading():
-    config = load_strategy_config("adaptive_trend_reversion")
+    config = load_strategy_config("daily_multi_factor")
     assert "parameters" in config
     assert "optimization_grid" in config
-    assert config["parameters"]["gross_exposure"] == 0.30
-    assert config["parameters"]["kalman_q_ratio"] == 0.05
+    assert config["parameters"]["rebalance_tolerance"] == 0.08
+    assert config["parameters"]["top_assets_count"] == 3
 
 
 def test_portfolio_builder_registry():
     strategies = get_available_strategies()
     assert "prop_firm_multi_factor" in strategies
-    assert "adaptive_trend_reversion" in strategies
+    assert "daily_multi_factor" in strategies
 
-    default_params = get_default_parameters("adaptive_trend_reversion")
-    assert default_params["gross_exposure"] == 0.30
+    default_params = get_default_parameters("daily_multi_factor")
+    assert default_params["top_assets_count"] == 3
 
-    opt_grid = get_optimization_grid("adaptive_trend_reversion")
-    assert "kalman_q_ratio" in opt_grid
+    opt_grid = get_optimization_grid("daily_multi_factor")
+    assert "trend_window" in opt_grid
 
 
 def test_infer_bars_per_day_and_freq():

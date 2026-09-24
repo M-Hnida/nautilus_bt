@@ -24,8 +24,8 @@ def test_strategy_registry_listing():
     strategies = list_strategies()
     assert "residual_fip_multi_factor" in strategies
     assert "daily_multi_factor" in strategies
-    assert "adaptive_trend_reversion" in strategies
-    assert len(strategies) >= 4
+    assert "prop_firm_multi_factor" in strategies
+    assert len(strategies) >= 3
 
 
 def test_strategy_registry_get_strategy():
@@ -148,7 +148,6 @@ def test_backtest_runner_demo_execution():
 def test_registered_configs_execute_their_declared_strategy():
     """Each registered config declares itself and must resolve to its own strategy."""
     for name in (
-        "adaptive_trend_reversion",
         "daily_multi_factor",
         "prop_firm_multi_factor",
         "residual_fip_multi_factor",

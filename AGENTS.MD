@@ -43,7 +43,7 @@ All agents operating in this repository must strictly adhere to [METHODOLOGY.md]
      - *API*: **Bybit V5 Direct API** (REST & WebSocket via `hyperbot/execution/venues/propr_executor.py`).
      - *Barriers*: $23,500 Static Floor (6% buffer on $25k capital), -3.0% Daily Loss limit (SOD equity). Target: +10% ($2,500).
      - *Trading Conditions*: 24/7 continuous trading, 100% news trading allowed, direct Bybit sub-account execution.
-- **Master Quantitative Skill**: `.agent/skills/quant-prop-firm-alpha/SKILL.md` (Always consult and update alongside research).
+- **Research Skill**: `.claude/skills/quant-strategy-research/SKILL.md` -- the research process for any strategy (prop or not): hypothesis, causal signal, exact engine, systematic ablation, locked holdout, trial ledger, validation battery. Always consult it and update it alongside research.
 
 ### Rule 7: Mandatory Pre-Modification Quantitative Validation Protocol
 - **Strict Precondition**: NEVER modify production strategy configurations (`config/*.yaml`), execute live deployments, or declare a strategy implementation "approved" until a comprehensive multi-pillar quantitative validation battery has been executed on the active codebase and explicitly passed.

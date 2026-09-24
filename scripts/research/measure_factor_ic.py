@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
 """Phase-0 factor-IC measurement on the PRODUCTION 10-asset universe.
 
-Resolves the conflict between docs/advanced_quant_research.md §1 (3-asset
-BTC/ETH/SOL, sigma~0.72) and docs/QUANTITATIVE_AUDIT_REPORT.md §3.1 (10-asset,
-sigma~0.33, momentum/trend sign flips) by measuring forward cross-sectional
-Spearman IC directly from the production data path.
+Measures forward cross-sectional Spearman IC directly from the production data path
+(the IC figures in the retired research docs disagreed with each other; see git history).
 
 Method (no reinvented math):
 - Universe read from config/propr_classic_1step.yaml (never hardcoded twice).

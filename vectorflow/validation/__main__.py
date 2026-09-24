@@ -172,7 +172,7 @@ def main():
     args = parser.parse_args()
 
     # Determine strategy name
-    strategy_name = args.strategy_pos or args.strategy or "adaptive_trend_reversion"
+    strategy_name = args.strategy_pos or args.strategy or "prop_firm_multi_factor"
 
     print("=" * 80)
     print(f"       VECTORFLOW INSTITUTIONAL VALIDATION ENGINE: {strategy_name.upper()}       ")

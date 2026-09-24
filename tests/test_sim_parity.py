@@ -19,7 +19,14 @@ UNIVERSE = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "DOGEUSDT", "LINKUSDT", "ADAUSDT"]
 
 @pytest.mark.parametrize("name", sorted(SIGNALS))
 def test_signal_is_prefix_invariant(name: str) -> None:
-    params = {"benchmark_symbol": "BTCUSDT"} if name == "residual_fip_multi_factor" else {}
+    params = {
+        "residual_fip_multi_factor": {"benchmark_symbol": "BTCUSDT"},
+        "funding_carry": {"n_per_side": 2},
+        "blend": {"components": [
+            {"strategy": "ts_trend", "weight": 0.5, "universe": ["BTCUSDT", "ETHUSDT", "SOLUSDT"]},
+            {"strategy": "funding_carry", "weight": 0.5, "params": {"n_per_side": 2}},
+        ]},
+    }.get(name, {})
     spec = RunSpec(name="causality", strategy=name, params=params, universe=UNIVERSE,
                    start="2025-03-01", end="2025-06-30", warmup_days=150)
     market = load_market(spec)

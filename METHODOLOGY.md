@@ -1,182 +1,46 @@
-# Quantitative Research & Capital Deployment Methodology
+# Methodology: Engineering Contracts & Measured Evidence
 
-A rigorous, token-efficient framework for discovering, validating, ablating, and deploying institutional-grade systematic strategies across prop firm challenge barriers.
+What this file is: the contracts the code honours (§8, §9) and the evidence measured with it
+(§10). What it is not: the research process -- that lives in the skill
+`.claude/skills/quant-strategy-research/SKILL.md`. The invariants (zero fabrication, failures
+reported as failures, causal execution, precise statistical labels, validation before
+production) are `AGENTS.md`; firm rules are `AGENTS.md` Rule 6.
 
----
-
-## 1. Core Invariants & Scientific Standard
-
-All research must strictly adhere to the invariants defined in [AGENTS.md](file:///c:/Users/got/Documents/code/VectorBTMasterclass/AGENTS.md):
-1. **Zero Fabrication**: Every reported metric must be directly produced by running the active codebase. Never cite unverified numbers.
-2. **Unvarnished Reporting**: Empirical failures or barrier breaches must be reported plainly as failures. No narrative inversion.
-3. **Strict Causal Realism**: All signals computed at bar $t$ must execute at $t+1$ (`.shift(1)`). Backtests without execution lag are invalid.
-4. **Precise Statistical Labeling**: Never label IID resampling as block bootstrap, nor sign-flip as trade timing permutation tests.
-5. **Token-Efficient Consolidation**: Research findings and specifications must be consolidated into canonical project documents.
-6. **Fast-Pass Prop Firm Objective**: Engineer and validate strategies passing FTMO, Funding Pips, and Propr within daily and static barrier bounds.
-7. **Mandatory Pre-Modification Validation Protocol**: Out-of-Sample (OOS $\ge 30\%$, $SR_{\text{OOS}}/SR_{\text{IS}} \ge 0.60$), 1,000+ run Stationary Block Bootstrap Monte Carlo ($\text{VaR}_{99} \le \text{Barrier}$, $P(\text{Ruin}) = 0\%$), and Walk-Forward Analysis (WFA) MUST pass before editing production code or configurations.
+Sections 3-7 were retired on 2026-09-24: they restated the invariants, described a sizing and
+ablation workflow now implemented in `vectorflow/sim`, and quoted numbers from engines that no
+longer exist. Their durable lessons are kept below without the unreproducible figures.
 
 ---
 
-## 2. Empirical Research & Ablation Lifecycle
+## 1. Where Things Live
 
-```
-[Economic Hypothesis] 
-       │
-       ▼
-[Vectorized Prototype] ──(Causal Lag .shift(1))──► [Baseline Backtest]
-                                                          │
-       ┌──────────────────────────────────────────────────┴──────────────────────────────────────────────────┐
-       ▼                                                                                                     ▼
-[Drop-One Feature Ablation]                                                                   [IS / OOS Validation Split]
-(backtest.ablation.AblationEngine)                                                            (60% In-Sample / 40% Out-of-Sample)
-  - Classify ESSENTIAL (ΔSharpe > 0.05 / ΔDD > 1pp)                                             - Strict parity gate across both regimes
-  - Classify PRUNE_CANDIDATE (ΔSharpe ≤ 0 / ΔDD ≤ 0)                                            - Reject if OOS Sharpe collapses or floor breached
-       │                                                                                                     │
-       └──────────────────────────────────────────────────┬──────────────────────────────────────────────────┘
-                                                          ▼
-                                            [Parameter Sensitivity Sweep]
-                                            (Identify convex stability vs cliff edges)
-                                                          │
-                                                          ▼
-                                            [Production Config Lock & Verification]
-```
+| Concern | Location |
+| :--- | :--- |
+| Research process, idea catalog, pitfalls | `.claude/skills/quant-strategy-research/SKILL.md` |
+| Exact engine (signals, policy, simulator, research protocol) | `vectorflow/sim/` (§9) |
+| NautilusTrader verification and live strategy | `hyperbot/strategies/target_weight.py`, `hyperbot/backtest/target_weight_harness.py` |
+| Research trials (every evaluation) | `reports/research_ledger.jsonl` |
+| Run specs (experimental) / venue lot specs | `config/runs/`, `config/venues/` |
+| Production strategy configs (Rule 7 applies) | `config/*.yaml` |
+| Live execution backlog | `TODO.MD` |
 
-### 2.1 Drop-One Feature Ablation Protocol
-Strategies must not accumulate unchecked complexity. Every layer must justify its parameter burden via systematic "drop-one" testing:
-- **Baseline ($S_{\text{full}}$)**: All layers active.
-- **Ablated ($S_{-i}$)**: Feature $i$ disabled in isolation.
-- **Decision Matrix**:
-  - **`ESSENTIAL`**: Removing degrades Sharpe by $> 0.05$ or inflates Max DD by $> 1.0\text{pp}$ (e.g. Kalman bear sleeve $+15.7\%$ return contribution; correlation governor $+2.15\text{pp}$ DD protection).
-  - **`PRUNE_CANDIDATE`**: Removing *improves* Sharpe or reduces Max DD (e.g. `use_asset_trend_gate` was pruned after proving $+0.083$ Sharpe gain and $-1.02\text{pp}$ DD reduction across both IS and OOS).
+## 2. Historical Lessons (engines before 2026-09-24)
 
-### 2.2 Sensitivity Sweeps & Barrier Cliffs
-For continuous parameters (e.g. sleeve scaling, ATR multipliers, lookbacks):
-- Test 1D/2D value progressions to find the Pareto frontier.
-- Identify the exact cliff edge where barrier breaches occur (e.g. `bear_sleeve_scale = 0.04` passes, while `0.06` breaches the $-3.0\%$ daily SOD loss limit).
+Qualitative lessons only; the figures behind them are not reproducible with the current code
+(pre-funding-fix, vectorbt close fills, no intraday barriers) and must be re-measured before use.
 
----
-
-## 3. Barrier Option Risk Modeling & Sizing
-
-Prop firms present an asymmetric barrier option: hitting the profit target pays a payout, while touching the static floor or daily loss limit results in complete capital termination.
-
-### 3.1 Daily Multi-Asset Sizing: Dynamic CPPI Cushion
-For daily rebalancing dispersion strategies:
-$$g_t = \min\left(m \cdot \frac{E_t - \text{Floor}}{E_t}, \; \text{Gear}_{\text{cap}}\right)$$
-- Multiplier $m = 5.0$, $\text{Gear}_{\text{cap}} = 0.40$.
-- As equity approaches the floor, exposure smoothly scales to zero, mathematically preventing floor breach.
-
-### 3.2 Intraday Sizing: Fixed Fractional ATR Risk Budgeting
-For higher-frequency (1h / 15m) fast-pass strategies:
-- Risk is budgeted on a per-trade basis: $\text{Risk} = 0.50\%$ of account equity ($\$125$ on $\$25,000$).
-- Position size: $\text{Size} = \frac{\text{Account} \times 0.005}{k \times \text{ATR}_{14}}$.
-- Max consecutive losses in a single day before circuit breaker: 3 trades ($-1.5\%$ daily drawdown, comfortably inside $-5.0\%$ or $-3.0\%$ daily limits).
-
----
-
-## 4. Cross-Universe Strategy Generalization
-
-The mathematical foundations of cross-sectional dispersion and residual momentum apply across any liquid asset universe:
-1. **Beta-Purged Residual Momentum**: Purging market beta ($\epsilon_{i,t} = R_{i,t} - \beta_i R_{m,t}$) isolates true idiosyncratic strength.
-   - Crypto: $R_m = \text{BTCUSDT}$
-   - US Equities / Tech: $R_m = \text{SPY}$
-   - CME Futures: $R_m = \text{MES}$ (Micro S&P 500)
-2. **Frog-In-The-Pan (FIP) Continuity**: Penalizes discrete jump pumps and rewards smooth, continuous drift.
-3. **Colin Bennett Correlation Governor**: Systematically scales down gross exposure when cross-asset correlation spikes above $0.60$.
-
----
-
-## 5. Fast-Pass Prop Firm Architecture & Target Platforms
-
-| Platform / Firm | Approved APIs | Risk Model | News & Swing Policy |
-| :--- | :--- | :--- | :--- |
-| **FTMO (Swing)** | **MetaTrader 5 Python Native** (`MetaTrader5`) | 5% Daily / 10% Static Max | **100% News allowed**, weekend holding allowed |
-| **Funding Pips** | **cTrader Open API** (Protobuf WS / REST) | 5% Daily / 10% Static Max | News allowed during evaluation, EAs permitted |
-| **Propr** | **Bybit V5 REST & WebSocket** | 3% Daily SOD / 6% Static Floor | 24/7 continuous crypto trading, 100% news allowed |
-
----
-
-## 6. Novel Alpha Paradigm Empirical Findings (2026-09-18)
-
-Three radical paradigms were fully implemented, backtested (IS/OOS), and ablated. All 3 **FAILED** to pass Propr barriers but produced important structural findings.
-
-### 6.1 Universal Daily-Bar Failure Pattern
-
-> **Key finding**: Any daily-bar strategy on crypto perpetuals that lacks intraday bracket stops CANNOT control the worst SOD daily loss to within -3.0%. A single bad daily bar can move -5% to -8%, breaching the Propr limit regardless of signal sophistication.
-
-The champion strategy's -2.15% worst SOD is achieved by 4 concurrent protective mechanisms:
-1. BTC 50-day SMA macro gate (goes to 0 weight in bear regime)
-2. CPPI gear cap 0.40 (limits gross exposure per bar)
-3. Sortino semi-variance weighting (reduces crash-risk assets)
-4. Bear sleeve scale 0.04 (tiny exposure during cash periods)
-
-Any novel paradigm must replicate all 4 or add intraday bracket stops.
-
-### 6.2 Hurst Exponent (Paradigm 1): REJECTED
-
-Hurst-adaptive regime switching (R/S analysis, window 50) produced Sharpe 1.133 but worst SOD -5.40% — fails Propr -3.0% limit. OOS Sharpe degradation ratio = -0.103 (catastrophic negative). All windows (30–75) fail. **Finding**: R/S Hurst is too slow to detect intraday regime transitions; 50-day SMA provides superior macro regime gating for daily-bar crypto.
-
-### 6.3 Lead-Lag Spillover (Paradigm 2): FAILED at 4h, PROMISING at 2h
-
-- 4h lag: Sharpe -1.576, MaxDD 3.72% — negative alpha. FAILED.
-- **2h lag: Sharpe +2.787, MaxDD 0.53%, worst SOD -0.75% — barriers intact.**
-- Signal decay and correlation gate are ESSENTIAL (removing either causes >300 floor breaches and -7% to -11% loss).
-- Recommendation: The 2h lead-lag window corresponds to the ASIA→LONDON order-flow relay. Warrants investigation as a satellite overlay on hourly bars with proper Propr CPPI.
-
-### 6.4 RMT Eigenvalue Cleaning (Paradigm 3): REJECTED — over-aggressive for crypto
-
-- MP threshold (λ₊ = 1.98, N=10, T=60) classifies 9 of 10 eigenvalues as noise — only 1 signal eigenvalue survives.
-- This collapses the correlation matrix to a single-factor structure, eliminating cross-sectional diversification.
-- MaxDD 27.64%, worst SOD -7.53%. Eigen-portfolio sleeve is PRUNE_CANDIDATE (removing it: Sharpe 1.116 > 1.084).
-- **Better approach**: Use T=5 daily bars or hourly bars (T=120) where more structural modes survive, or use cleaned matrix for covariance shrinkage only rather than full weight construction.
-
-### 6.5 Ablation Invariant Confirmed
-
-Drop-one ablation consistently identified barrier-critical components across all 3 paradigms, validating `AblationEngine` as a reliable tool for reducing strategy complexity without fabrication bias.
-
----
-
-## 7. Execution Realism: Rebalance Churn, Deadband Engineering & Macro Intraday Findings (2026-09-18)
-
-### 7.1 Constant-Mix Churn in Target-Percent Portfolios
-In target-percent portfolio systems across both live execution and simulation, continuous asset price movements cause position values to drift relative to target allocations:
-- **Live Execution**: Drift triggers frequent market orders for minor balance shifts, accumulating taker fees, crossing bid-ask spreads, and exceeding prop firm order frequency limits.
-- **Simulation (VectorBT `size_type="targetpercent"`)**: Emitting floating weights every bar simulates continuous rebalancing, generating 9,196 orders and 49.55x annual turnover on the 26-asset universe over 1,094 days ($2,037.99 in fees, 10.89% fee drag).
-- **Universal Mitigation**: Both environments enforce an inertia deadband:
-  - Live ([`bybit_executor.py`](file:///c:/Users/got/Documents/code/VectorBTMasterclass/hyperbot/execution/venues/bybit_executor.py#L351-L356)): Execute only when `drift > rebalance_tolerance`.
-  - Backtest (`residual_fip_multi_factor.py`): Emit `np.nan` when `drift < tolerance_band` to hold existing units without issuing orders.
-
-### 7.2 The NaN Deadband Buffer Formulation
-To eliminate artificial rebalancing without sacrificing downside risk gating, an inertia deadband must be applied to final CPPI-scaled allocations:
-
-$$w_{i,t}^{\text{exec}} = \begin{cases} 
-0.0 & \text{if } w_{i,t}^* = 0.0 \text{ and } w_{i, \text{prev}}^{\text{exec}} \neq 0.0 \quad \text{(Mandatory Exit)} \\ 
-w_{i,t}^* & \text{if } |w_{i,t}^* - w_{i, \text{prev}}^{\text{exec}}| \ge \delta_{\text{deadband}} \quad \text{(Allocation Rebalance)} \\ 
-\text{NaN} & \text{otherwise (Hold current position, emit ZERO orders)}
-\end{cases}$$
-
-#### Empirical Deadband Sweep (26 Crypto Assets, Full Period):
-| Deadband ($\delta$) | Orders | Trades | Notional Turnover | Fee Drag | Net Return | Sharpe | MaxDD | Worst SOD |
-| :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **0.0% (Baseline)** | 9,196 | 4,678 | $3,953,956 | $790.79 | +71.85% | 1.693 | 8.46% | -2.15% |
-| **1.0% (Optimal)** | **4,077 (-55.7%)** | **2,143 (-54.2%)** | $3,840,982 | $768.20 | **+77.05%** | **1.731** | **8.51%** | **-2.16%** |
-| **2.0%** | 1,404 (-84.7%) | 782 (-83.3%) | $2,283,096 | $456.62 | +55.90% | 1.513 | 11.24% | -2.31% |
-| **5.0%** | 695 (-92.4%) | 394 (-91.6%) | $1,693,659 | $338.73 | +55.80% | 1.556 | 8.00% | -2.49% |
-
-**Research Invariant**: A 1.0% deadband suppresses over half of all orders and micro-fills, directly saving fee drag and boosting Sharpe to **1.731** with zero barrier deterioration.
-
-### 7.3 Continuous Position Telemetry & Fill Snapping
-In multi-factor strategies where partial trims occur across multiple bars, plotting raw trade records produces a visual "fan of lines" from one entry to multiple exits.
-- **Rule**: Trades must be grouped by `parent_id` (or `(col, parent_id)`) to collapse sub-trades into a single continuous position lifecycle.
-- **Price Snapping**: Connector lines and markers must be snapped to chart bar prices (`close.iloc[idx]`) rather than internal execution fill prices to prevent visual disconnection on logarithmic/linear price charts.
-- **Connector Geometry**: The connector thread must run horizontally at the entry bar price across the holding duration, clearly indicating holding tenure without crossing empty chart space.
-
-### 7.4 Empirical Evaluation of Naive Macro Session Breakouts (FTMO Track)
-Evaluating a naive Asian range breakout on hourly Gold (`GC=F`) and Nasdaq (`NQ=F`) over 730 days:
-- **Total Return**: **-9.62%** | **Sharpe**: **-1.120** | **Max Drawdown**: **12.98%** (❌ Breached FTMO 10% barrier).
-- **Core Finding**: Highly liquid macro assets exhibit intense mean-reversion during session opens. Naive price threshold breakouts suffer chronic whipsaw losses unless gated by an institutional volatility compression indicator (e.g. Squeeze Momentum / Bollinger inside Keltner / NR7 compression) and managed with predefined bracket stops.
-
----
+- **Daily bars cannot control a daily loss limit on their own.** A single crypto day can move
+  several times a 3% limit; every daily-bar design needed exposure caps, regime gating or an
+  intraday breaker. Confirmed on the current engine: one intraday cascade (2025-10-10) causes most
+  challenge failures (§10).
+- **Hurst-exponent regime switching** (R/S, 50-bar window) reacted too slowly to be useful as a gate.
+- **RMT eigenvalue cleaning** at T=60, N=10 left a single signal eigenvalue and destroyed
+  diversification; usable at most as covariance shrinkage, not for weights.
+- **Lead-lag spillover** looked promising at a 2h lag and negative at 4h -- untested on the
+  current engine, and a lag that flips sign between neighbours is a stability warning.
+- **Rebalance churn**: target-percent books drift every bar; a deadband is mandatory. Now the
+  execution policy's `deadband` (§9).
+- **Naive session breakouts** on hourly gold / Nasdaq lost money with a >10% drawdown.
 
 ## 8. Implementation Contracts: Strategy Registry & Validation Engine
 
@@ -230,6 +94,7 @@ history, and **no surviving configuration descends from them**.
 | `diversified_hold` | -26.6% | n/a | Passive benchmark, MaxDD 75% on the sampled panel |
 | `ts_momentum` | -25.2% | n/a | Measured at its declared `lag=0` baseline |
 | `emerald_reversion` | -3.4% | -0.31 | **Improved** as execution lag increased — an inverted latency profile, i.e. a red flag, not a quality |
+| `adaptive_trend_reversion` (retired 2026-09-24) | +0.2% | 0.06 | Exact engine, CPPI m=5/cap 0.40, 2024-03-07 -> 2026-09-07 (`reports/challenge_scorecard.json`); the only strategy breaching the max-loss floor in rolling challenges |
 
 Removed with them: `hyperbot/strategies/{emerald_reversion,pca_sprinter}.py` (both imported the
 VectorFlow alpha core), `hyperbot/execution/nodes/` (empty afterwards) and
@@ -315,7 +180,7 @@ deadband, optional `prop`) drives both engines. Neither engine owns trading logi
 | Signal | `sim/signals.py::SIGNALS` | `f(frames, params, signal_timeframe) -> unit weights` stamped at decision time; NaN row = hold. Must be prefix-invariant (`tests/test_sim_parity.py`). |
 | Decisions | `sim/policy.py::policy_step` (Numba kernel; `ExecutionPolicy` wraps it per bar for Nautilus) | Per execution-bar close: intrabar-worst + close marks -> barrier audit (old day) -> breaker -> daily reset -> target -> execute decision due `execution_delay_bars` later. Fills at that bar's close; costs = (fee + slippage) x notional. |
 | Research engine | `sim/simulator.py::run_simulation` | One compiled loop: funding -> `policy_step` -> NETTING `ledger_fill` (avg open px, realised PnL on reduce, fees + funding to balance). No fastmath; explicit left-to-right sums. CPPI arithmetic is `core/cppi.py::cppi_gear_kernel`, shared with the live executors. |
-| Challenge evaluation | `sim/challenge.py::evaluate_challenge_starts` | Fresh attempt every N days on the real path, run to pass / fail / data end; rates are frequencies over OVERLAPPING windows, not independent probabilities. Scorecard: `scripts/research/challenge_scorecard.py`. |
+| Challenge evaluation | `sim/research.py::evaluate_challenge_starts` | Fresh attempt every N days on the real path, run to pass / fail / data end; rates are frequencies over OVERLAPPING windows, not independent probabilities. Scorecard: `scripts/research/challenge_scorecard.py`. |
 | Event engine | `hyperbot/backtest/target_weight_harness.py::run_nautilus` | Same panel as Nautilus bars; costs as taker fee; funding via `FundingSettlementModule.pre_process` (before matching); strategy `target_weight.py` calls the same signal + policy (`precomputed` or `online`). |
 | Screen | `sim/simulator.py::run_vectorbt_screen` | vectorbt `from_orders`, fixed gear, no rounding / deadband / breaker / barriers. Ranking only, never a result. |
 
@@ -335,3 +200,29 @@ Known limits: bar-close breaker (cannot react inside an execution bar; the intra
 that exposure); no margin model in the research ledger (Nautilus rejections are counted and fail parity);
 no stop/limit orders yet; live executors (`bybit_executor`, `propr_executor`) still size through
 `compute_propr_cppi_allocations`, not `ExecutionPolicy`.
+
+---
+
+## 10. Research Log (current engine, research window 2024-03-07 -> 2025-11-30)
+
+Protocol: `vectorflow/sim/research.py` (windows, rule sets, ledger, `evaluate_candidate`,
+`ablate`); holdout from 2025-12-01 untouched. Challenges: new attempt every 14 days, breaches
+judged on the pessimistic intrabar mark unless stated. 28 ledger trials as of 2026-09-24
+(`scripts/research/research_round1.py`). Pass / fail rates below are Funding Pips phase 1;
+the ledger holds all three rule sets.
+
+| Candidate | Sharpe (SE) | Max DD | Pass / fail | Verdict |
+| :--- | ---: | ---: | :---: | :--- |
+| `prop_firm_multi_factor`, committed Propr config | 0.99 | 6.7% | 54% / 37% | Baseline |
+| same, CPPI m=10 cap=0.8 | 0.93 (0.65) | 12.9% | 76% / 15% | Edge not distinguishable from 0; all four gates NEUTRAL in ablation |
+| `residual_fip_multi_factor`, committed config | 0.84 | 7.9% | 41% / 50% | Baseline |
+| `daily_multi_factor`, committed config | 1.06 | 3.4% | 39% / 0% (61% undecided) | Too slow |
+| `ts_momentum_vol` (long; long/short) | <= 0.26; -0.51 | 12-17% | -- | FAILED (rejected) |
+| `funding_carry`, 10 majors | -0.30 | 25.0% | -- | FAILED (rejected) |
+| `funding_carry`, 26 perps, cap 0.3 | 1.97 | 3.3% | 87% / 2% (close mark: 87% / 0%) | Lead edge; median 189 days to pass |
+| `funding_carry` neighbours (k 3/8, window 3/14) | 0.89-1.92 | 5.7-8.2% | 30-61% / 30-61% | Edge persists; default sits near the top |
+| `blend` prop + carry (B) | 2.28 (0.61) | 4.4% | 74% / 17% | Both sleeves ESSENTIAL (carry +2.1 SE); failures only on 2025-10-10 under the pessimistic mark |
+
+Open before any candidate is accepted: 1-minute evidence for the 2025-10-10 failure hours,
+longer history (the research window gives Sharpe SEs of ~0.6), holdout, and the §5 battery of the
+skill. Nothing here is approved for production (AGENTS.md Rule 7).

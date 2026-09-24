@@ -4,6 +4,8 @@
 Per strategy: full-period metrics (CPPI-sized, no prop halting) and rolling-start challenge
 outcomes (a new attempt every 7 days, each run to pass / fail / data end) under each rule set.
 Strategy params come from the committed config/*.yaml; nothing is re-tuned here.
+This is an AUDIT over the full history (it reads the holdout): use it for registered strategies,
+never to pick research candidates -- those go through `vectorflow.sim.research.evaluate_candidate`.
 
     python -m scripts.research.challenge_scorecard [--every-days 7] [--marking close]
 
@@ -27,27 +29,15 @@ from vectorflow.core.config_manager import load_strategy_config
 from vectorflow.core.data_loader import symbol_from_path
 from vectorflow.core.paths import PROJECT_ROOT
 from vectorflow.sim import RunSpec, compute_signal, load_market, run_simulation
-from vectorflow.sim.challenge import evaluate_challenge_starts, summarize_challenges
+from vectorflow.sim.research import RULE_SETS, evaluate_challenge_starts, summarize_challenges
 
 TRADE_START = "2024-03-07"
-
-RULE_SETS: Dict[str, Dict[str, Any]] = {
-    "propr_1step": {"name": "propr_1step", "max_loss_pct": 0.06, "daily_loss_pct": 0.03,
-                    "daily_loss_basis": "equity", "breaker_pct": 0.022, "profit_target_pct": 0.10},
-    "ftmo_phase1": {"name": "ftmo_phase1", "max_loss_pct": 0.10, "daily_loss_pct": 0.05,
-                    "daily_loss_basis": "balance", "daily_reset_tz": "Europe/Prague",
-                    "breaker_pct": 0.04, "profit_target_pct": 0.10},
-    "funding_pips_phase1": {"name": "funding_pips_phase1", "max_loss_pct": 0.10, "daily_loss_pct": 0.05,
-                            "daily_loss_basis": "max", "breaker_pct": 0.04, "profit_target_pct": 0.08},
-}
 
 # (strategy, config file, CPPI multiplier, gear cap, param overrides)
 STRATEGIES = [
     ("prop_firm_multi_factor", "propr_classic_1step", 5.0, 0.40, {}),
     ("residual_fip_multi_factor", "residual_fip_multi_factor", 5.5, 0.45, {}),
     ("daily_multi_factor", "daily_multi_factor", 5.0, 0.40, {}),
-    # Unit book: CPPI sets the gross, so the strategy's own 0.30 gross is neutralised.
-    ("adaptive_trend_reversion", "adaptive_trend_reversion", 5.0, 0.40, {"gross_exposure": 1.0}),
 ]
 
 

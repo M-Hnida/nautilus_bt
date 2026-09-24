@@ -20,7 +20,6 @@ import numpy as np
 import pandas as pd
 
 from vectorflow.core.data_loader import resample_panels
-from vectorflow.strategies.adaptive_trend_reversion import compute_adaptive_trend_weights
 from vectorflow.strategies.daily_multi_factor import compute_daily_multi_factor_allocations
 from vectorflow.strategies.prop_firm_multi_factor import compute_prop_unit_allocations
 from vectorflow.strategies.residual_fip_multi_factor import compute_residual_fip_allocations
@@ -65,15 +64,6 @@ def daily_multi_factor_signal(
     return _to_decision_time(weights, signal_timeframe)
 
 
-def adaptive_trend_reversion_signal(
-    frames: Dict[str, pd.DataFrame], params: Dict[str, Any], signal_timeframe: str
-) -> pd.DataFrame:
-    """Weights of `adaptive_trend_reversion` (its own gross_exposure applies)."""
-    panels = _panels(frames, signal_timeframe)
-    weights = compute_adaptive_trend_weights(panels["close"], panels["high"], panels["low"], panels["funding"], params)
-    return _to_decision_time(weights, signal_timeframe)
-
-
 def residual_fip_multi_factor_signal(
     frames: Dict[str, pd.DataFrame], params: Dict[str, Any], signal_timeframe: str
 ) -> pd.DataFrame:
@@ -102,12 +92,88 @@ def ts_trend_signal(
     return _to_decision_time(weights, signal_timeframe)
 
 
+def ts_momentum_vol_signal(
+    frames: Dict[str, pd.DataFrame], params: Dict[str, Any], signal_timeframe: str
+) -> pd.DataFrame:
+    """Multi-horizon time-series momentum, volatility-scaled per asset.
+
+    Hypothesis (Moskowitz, Ooi & Pedersen 2012; crypto TSMOM): an asset's own trailing return
+    predicts its next return. Score = mean over lookbacks of sign(trailing return), in [-1, 1];
+    each asset is scaled to `target_asset_vol`, so exposure falls automatically when realised
+    volatility spikes (the crash-day failure mode). Unit weights sum to <= 1 in absolute value
+    when every asset trends at target vol.
+    """
+    closes = _panels(frames, signal_timeframe)["close"]
+    bars_per_year = pd.Timedelta(days=365) / pd.Timedelta(signal_timeframe)
+    lookbacks = [int(x) for x in params.get("lookbacks", [20, 60, 120])]
+    score = sum(np.sign(closes / closes.shift(lb) - 1.0) for lb in lookbacks) / len(lookbacks)
+    if not bool(params.get("allow_short", False)):
+        score = score.clip(lower=0.0)
+    vol = closes.pct_change().rolling(int(params.get("vol_window", 30))).std() * np.sqrt(bars_per_year)
+    scale = (float(params.get("target_asset_vol", 0.5)) / vol).clip(upper=float(params.get("max_vol_scale", 2.0)))
+    weights = (score * scale / closes.shape[1]).where(vol.notna() & closes.shift(max(lookbacks)).notna(), 0.0)
+    weights = weights.clip(-float(params.get("max_asset_weight", 0.3)), float(params.get("max_asset_weight", 0.3)))
+    return _to_decision_time(weights.fillna(0.0), signal_timeframe)
+
+
+def funding_carry_signal(
+    frames: Dict[str, pd.DataFrame], params: Dict[str, Any], signal_timeframe: str
+) -> pd.DataFrame:
+    """Cross-sectional funding carry, dollar-neutral and inverse-vol weighted per leg.
+
+    Hypothesis: persistently high funding marks crowded leveraged longs that pay carry and
+    tend to unwind; low/negative funding marks crowded shorts. Short the `n_per_side` highest
+    trailing-funding perps, long the lowest. Being market-neutral, the book should carry far
+    less crash-day (common-factor) risk than the long-only dispersion books.
+    """
+    panels = _panels(frames, signal_timeframe)
+    closes, fundings = panels["close"], panels["funding"]
+    bars_per_year = pd.Timedelta(days=365) / pd.Timedelta(signal_timeframe)
+    k = int(params.get("n_per_side", 3))
+    carry = fundings.rolling(int(params.get("funding_window", 7))).mean()
+    vol = closes.pct_change().rolling(int(params.get("vol_window", 30))).std() * np.sqrt(bars_per_year)
+    rank = carry.rank(axis=1, method="first")
+    n_valid = carry.notna().sum(axis=1)
+    longs = rank.le(k)
+    shorts = rank.gt(n_valid.values[:, None] - k)
+    inv_vol = (1.0 / vol).replace([np.inf, -np.inf], np.nan)
+    long_w = inv_vol.where(longs, 0.0)
+    short_w = inv_vol.where(shorts, 0.0)
+    long_w = long_w.div(long_w.sum(axis=1).replace(0.0, np.nan), axis=0) * 0.5
+    short_w = short_w.div(short_w.sum(axis=1).replace(0.0, np.nan), axis=0) * 0.5
+    ready = carry.notna().all(axis=1) & vol.notna().all(axis=1) & (n_valid >= 2 * k)
+    weights = (long_w - short_w).where(ready, 0.0).fillna(0.0)
+    return _to_decision_time(weights, signal_timeframe)
+
+
+def blend_signal(
+    frames: Dict[str, pd.DataFrame], params: Dict[str, Any], signal_timeframe: str
+) -> pd.DataFrame:
+    """Weighted sum of registered signals (sleeves), each on its own sub-universe.
+
+    params: {"components": [{"strategy": name, "weight": w, "params": {...}, "universe": [...]}]}
+    A component without `universe` sees every symbol. Missing symbols / decision times count as 0.
+    """
+    symbols = list(frames)
+    total: pd.DataFrame | None = None
+    for component in params["components"]:
+        universe = component.get("universe") or symbols
+        sleeve = compute_signal(
+            component["strategy"], {s: frames[s] for s in universe}, component.get("params", {}), signal_timeframe
+        )
+        sleeve = sleeve.reindex(columns=symbols).fillna(0.0) * float(component["weight"])
+        total = sleeve if total is None else total.add(sleeve, fill_value=0.0)
+    return total
+
+
 SIGNALS: Dict[str, SignalFunction] = {
-    "adaptive_trend_reversion": adaptive_trend_reversion_signal,
     "daily_multi_factor": daily_multi_factor_signal,
     "prop_firm_multi_factor": prop_firm_multi_factor_signal,
     "residual_fip_multi_factor": residual_fip_multi_factor_signal,
     "ts_trend": ts_trend_signal,
+    "ts_momentum_vol": ts_momentum_vol_signal,
+    "funding_carry": funding_carry_signal,
+    "blend": blend_signal,
 }
 
 

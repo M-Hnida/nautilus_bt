@@ -44,7 +44,7 @@ graph TD
 
 ### 2. Tier 2 : `hyperbot` (Exécution & Vérification Institutionnelle NautilusTrader)
 - **Rôle** : Nœud de trading live sous contraintes de prop firm, disjoncteurs Start-of-Day (SOD) en temps réel, simulation d'ordres réalistes et audit de réconciliation balance live.
-- **Moteur** : **NautilusTrader** (C-level event-driven engine, voir [`docs/NAUTILUS_NATIVE_ARCHITECTURE.md`](docs/NAUTILUS_NATIVE_ARCHITECTURE.md)).
+- **Moteur** : **NautilusTrader** (moteur événementiel ; parité avec le moteur de recherche : [`METHODOLOGY.md`](METHODOLOGY.md) §9).
 - **Sémantique d'exécution** : Fills événementiels au tick/barre, ordres limites/IOC, modélisation fine du carnet d'ordres, disjoncteur SOD (-80 bps à -220 bps de l'équité à 00:00 UTC), et barrière statique absorbante (arrêt immédiat sur plancher $23,500).
 - **Structure** :
   ```
@@ -59,11 +59,10 @@ graph TD
 ### 3. Périphérie
   ```
   config/            # YAML par stratégie (validation Pydantic fail-closed)
-  scripts/           # Outils exécutables (à plat) ; research/ = expériences one-shot ; archive/ = non exécutables (modules supprimés)
+  scripts/           # Outils exécutables (à plat) ; research/ = expériences one-shot
   tests/             # Suite pytest
   reports/           # Artefacts d'audit trackés (JSON / MD)
   plots/, artifacts/ # Sorties générées (gitignorées sauf plots/signal_composite.json)
-  docs/              # Spécifications, primer de recherche, notes
   ```
 
 ---
@@ -112,7 +111,7 @@ python main.py
 
 # Backtest rapide d'une stratégie
 python main.py daily_multi_factor
-python main.py adaptive_trend_reversion --demo
+python main.py prop_firm_multi_factor --demo
 
 # Pipeline de validation quantitative complet (OOS + Monte Carlo + Walk-Forward)
 python main.py daily_multi_factor --full
@@ -144,12 +143,11 @@ Toutes les stratégies VectorFlow sont enregistrées statiquement dans le regist
 
 | Identifiant | Fichier Source | Thème & Logique Quantitative |
 |---|---|---|
-| `adaptive_trend_reversion` | [`vectorflow/strategies/adaptive_trend_reversion.py`](vectorflow/strategies/adaptive_trend_reversion.py) | Vitesse de Kalman (Ernie Chan) + KAMA + Connors Flush RSI(2) + Carry |
 | `daily_multi_factor` | [`vectorflow/strategies/daily_multi_factor.py`](vectorflow/strategies/daily_multi_factor.py) | Facteurs cross-sectionnels (momentum, funding slope, vol) sur 10 perps |
 | `prop_firm_multi_factor` | [`vectorflow/strategies/prop_firm_multi_factor.py`](vectorflow/strategies/prop_firm_multi_factor.py) | Multi-facteurs + dimensionnement dynamique CPPI pour barrières prop firm |
 | `residual_fip_multi_factor` | [`vectorflow/strategies/residual_fip_multi_factor.py`](vectorflow/strategies/residual_fip_multi_factor.py) | Momentum résiduel purgé du bêta + filtre Frog-In-The-Pan + gouvernance de corrélation + deadband d'inertie |
 
-Cinq stratégies (`emerald_reversion`, `pca_dispersion`, `pivot_trend`, `ts_momentum`, `diversified_hold`) ont été **retirées** du registre après mesure : voir [`METHODOLOGY.md`](METHODOLOGY.md) §8.1.2 pour les chiffres de falsification et les artefacts concernés.
+Six stratégies (`emerald_reversion`, `pca_dispersion`, `pivot_trend`, `ts_momentum`, `diversified_hold`, `adaptive_trend_reversion`) ont été **retirées** du registre après mesure : voir [`METHODOLOGY.md`](METHODOLOGY.md) §8.1.2 pour les chiffres de falsification et les artefacts concernés.
 
 Côté NautilusTrader, une seule stratégie générique ([`hyperbot/strategies/target_weight.py`](hyperbot/strategies/target_weight.py)) exécute n'importe quel signal de `vectorflow/sim/signals.py`.
 
@@ -161,7 +159,6 @@ Toutes les configurations sont centralisées dans le dossier unique [`config/`](
 
 ```
 config/
-├── adaptive_trend_reversion.yaml
 ├── daily_multi_factor.yaml
 ├── propr_classic_1step.yaml
 ├── prop_firm_multi_factor.yaml
@@ -197,12 +194,8 @@ pytest tests/test_refactored_core.py -q
 ## Documentation de Référence
 
 - [`AGENTS.md`](AGENTS.md) — Règles fondamentales, invariants et protocole zéro fabrication.
-- [`METHODOLOGY.md`](METHODOLOGY.md) — Méthodologie quantitative, critères d'ablation et contrats d'implémentation (§8).
-- [`ARCHITECTURE_REVIEW.md`](ARCHITECTURE_REVIEW.md) — Revue d'architecture et état de la dette technique.
-- [`docs/RESEARCH_PRIMER.md`](docs/RESEARCH_PRIMER.md) — Primer générique de recherche quantitative (pipeline, signaux, sizing).
-- [`docs/NAUTILUS_NATIVE_ARCHITECTURE.md`](docs/NAUTILUS_NATIVE_ARCHITECTURE.md) — Spécification d'architecture native NautilusTrader & Hyperbot.
-- [`docs/QUANTITATIVE_AUDIT_REPORT.md`](docs/QUANTITATIVE_AUDIT_REPORT.md) — Rapport d'audit quantitatif et de robustesse.
-- [`docs/PROPFIRM_HYPERLIQUID_EXECUTION_SPEC.md`](docs/PROPFIRM_HYPERLIQUID_EXECUTION_SPEC.md) — Spécification d'exécution institutionnelle Hyperliquid.
+- [`.claude/skills/quant-strategy-research/SKILL.md`](.claude/skills/quant-strategy-research/SKILL.md) — Processus de recherche (hypothèse, signal causal, ablation systématique, holdout, registre d'essais, validation).
+- [`METHODOLOGY.md`](METHODOLOGY.md) — Contrats d'implémentation (§8, §9) et journal de recherche mesuré (§10).
 - [`TODO.MD`](TODO.MD) — Feuille de route et suivi des développements.
 
 ---
