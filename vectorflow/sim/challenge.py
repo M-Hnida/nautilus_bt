@@ -62,6 +62,7 @@ def summarize_challenges(attempts: pd.DataFrame) -> Dict[str, Any]:
     passed = attempts[attempts["status"] == "passed"]
     failed = attempts[attempts["status"] == "failed"]
     decided = len(passed) + len(failed)
+    fail_days = (failed["start"] + pd.to_timedelta(failed["days"], unit="D")).dt.normalize()
     return {
         "attempts": n,
         "pass_rate": len(passed) / n if n else 0.0,
@@ -72,6 +73,9 @@ def summarize_challenges(attempts: pd.DataFrame) -> Dict[str, Any]:
         "median_days_to_pass": float(passed["days"].median()) if len(passed) else float("nan"),
         "p75_days_to_pass": float(np.percentile(passed["days"], 75)) if len(passed) else float("nan"),
         "median_days_to_fail": float(failed["days"].median()) if len(failed) else float("nan"),
+        # Overlapping attempts share market events: count the distinct days that caused failures.
+        "distinct_fail_days": int(fail_days.nunique()),
+        "top_fail_days": {str(d.date()): int(c) for d, c in fail_days.value_counts().head(5).items()},
     }
 
 

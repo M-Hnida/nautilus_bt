@@ -5,7 +5,11 @@ Per strategy: full-period metrics (CPPI-sized, no prop halting) and rolling-star
 outcomes (a new attempt every 7 days, each run to pass / fail / data end) under each rule set.
 Strategy params come from the committed config/*.yaml; nothing is re-tuned here.
 
-    python -m scripts.research.challenge_scorecard [--every-days 7]
+    python -m scripts.research.challenge_scorecard [--every-days 7] [--marking close]
+
+`--marking` selects how barrier breaches are judged: `intrabar_worst` (every open position at its
+adverse bar extreme simultaneously -- pessimistic) or `close` (hourly close -- optimistic, misses
+intrabar touches). Running both brackets the true breach rate.
 
 Caveats (reported, not hidden): FTMO / Funding Pips trade crypto as CFDs with their own costs
 and contract sizes -- this uses Binance-perp prices, Bybit lot steps and 5.5 bp + 1 bp costs
@@ -62,9 +66,11 @@ def base_spec(strategy: str, config_name: str, m: float, cap: float, overrides: 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--every-days", type=int, default=7)
+    parser.add_argument("--marking", choices=["intrabar_worst", "close"], default="intrabar_worst")
     args = parser.parse_args()
 
-    report: Dict[str, Any] = {"trade_start": TRADE_START, "every_days": args.every_days, "strategies": {}}
+    report: Dict[str, Any] = {"trade_start": TRADE_START, "every_days": args.every_days,
+                              "barrier_marking": args.marking, "strategies": {}}
     for strategy, config_name, m, cap, overrides in STRATEGIES:
         t0 = time.time()
         spec = base_spec(strategy, config_name, m, cap, overrides)
@@ -81,14 +87,15 @@ def main() -> int:
         }
         for rule_name, rules in RULE_SETS.items():
             challenge_spec = spec.with_overrides(
-                prop=rules, sizing={**spec.sizing.model_dump(), "floor_pct": rules["max_loss_pct"]}
+                prop={**rules, "barrier_marking": args.marking}, sizing={**spec.sizing.model_dump(), "floor_pct": rules["max_loss_pct"]}
             )
             attempts = evaluate_challenge_starts(challenge_spec, market, weights, every_days=args.every_days)
             entry["challenges"][rule_name] = summarize_challenges(attempts)
         report["strategies"][strategy] = entry
         print(f"{strategy} done in {time.time() - t0:.0f}s")
 
-    out = PROJECT_ROOT / "reports" / "challenge_scorecard.json"
+    suffix = "" if args.marking == "intrabar_worst" else f"_{args.marking}"
+    out = PROJECT_ROOT / "reports" / f"challenge_scorecard{suffix}.json"
     out.write_text(json.dumps(report, indent=2, default=str), encoding="utf-8")
 
     print("\nFULL PERIOD (CPPI-sized for a 6% floor, from", TRADE_START, ")")
@@ -97,12 +104,14 @@ def main() -> int:
         f = e["full_period"]
         print(f"{name:28s} {f['total_return']:>+8.1%} {f['sharpe']:>7.2f} {f['sortino']:>8.2f} {f['max_drawdown_daily']:>7.1%} "
               f"{f['worst_day_close']:>+9.2%} {f['worst_day_intrabar']:>+9.2%} {f['mean_gross_exposure']:>6.2f}")
-    print(f"\nROLLING CHALLENGES (new attempt every {args.every_days} days)")
-    print(f"{'strategy':28s} {'rules':20s} {'n':>4s} {'pass':>6s} {'fail':>6s} {'undec':>6s} {'med d':>6s} {'p75 d':>6s}  fail reasons")
+    print(f"\nROLLING CHALLENGES (new attempt every {args.every_days} days, barrier marking: {args.marking})")
+    print(f"{'strategy':28s} {'rules':20s} {'n':>4s} {'pass':>6s} {'fail':>6s} {'undec':>6s} {'med d':>6s} "
+          f"{'p75 d':>6s} {'fdays':>5s}  top fail days")
     for name, e in report["strategies"].items():
         for rule_name, c in e["challenges"].items():
             print(f"{name:28s} {rule_name:20s} {c['attempts']:>4d} {c['pass_rate']:>6.0%} {c['fail_rate']:>6.0%} "
-                  f"{c['undecided_rate']:>6.0%} {c['median_days_to_pass']:>6.0f} {c['p75_days_to_pass']:>6.0f}  {c['fail_reasons']}")
+                  f"{c['undecided_rate']:>6.0%} {c['median_days_to_pass']:>6.0f} {c['p75_days_to_pass']:>6.0f} "
+                  f"{c['distinct_fail_days']:>5d}  {c['top_fail_days']}")
     print(f"\nreport: {out}")
     return 0
 

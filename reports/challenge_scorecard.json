@@ -1,6 +1,7 @@
 {
   "trade_start": "2024-03-07",
   "every_days": 7,
+  "barrier_marking": "intrabar_worst",
   "strategies": {
     "prop_firm_multi_factor": {
       "universe_size": 10,
@@ -33,7 +34,12 @@
           },
           "median_days_to_pass": 156.20833333333334,
           "p75_days_to_pass": 197.91666666666666,
-          "median_days_to_fail": 148.91666666666666
+          "median_days_to_fail": 148.91666666666666,
+          "distinct_fail_days": 2,
+          "top_fail_days": {
+            "2025-10-10": 45,
+            "2024-12-09": 2
+          }
         },
         "ftmo_phase1": {
           "attempts": 131,
@@ -46,7 +52,11 @@
           },
           "median_days_to_pass": 178.375,
           "p75_days_to_pass": 234.625,
-          "median_days_to_fail": 162.91666666666666
+          "median_days_to_fail": 162.91666666666666,
+          "distinct_fail_days": 1,
+          "top_fail_days": {
+            "2025-10-10": 47
+          }
         },
         "funding_pips_phase1": {
           "attempts": 131,
@@ -59,7 +69,11 @@
           },
           "median_days_to_pass": 161.29166666666666,
           "p75_days_to_pass": 215.375,
-          "median_days_to_fail": 120.91666666666667
+          "median_days_to_fail": 120.91666666666667,
+          "distinct_fail_days": 1,
+          "top_fail_days": {
+            "2025-10-10": 35
+          }
         }
       }
     },
@@ -94,7 +108,14 @@
           },
           "median_days_to_pass": 134.0,
           "p75_days_to_pass": 171.40625,
-          "median_days_to_fail": 64.91666666666667
+          "median_days_to_fail": 64.91666666666667,
+          "distinct_fail_days": 4,
+          "top_fail_days": {
+            "2025-10-10": 22,
+            "2025-02-03": 9,
+            "2024-12-09": 5,
+            "2025-04-06": 1
+          }
         },
         "ftmo_phase1": {
           "attempts": 131,
@@ -107,7 +128,14 @@
           },
           "median_days_to_pass": 120.04166666666667,
           "p75_days_to_pass": 186.0,
-          "median_days_to_fail": 48.5
+          "median_days_to_fail": 48.5,
+          "distinct_fail_days": 4,
+          "top_fail_days": {
+            "2025-10-10": 22,
+            "2024-08-05": 11,
+            "2025-02-03": 10,
+            "2025-04-07": 1
+          }
         },
         "funding_pips_phase1": {
           "attempts": 131,
@@ -120,7 +148,14 @@
           },
           "median_days_to_pass": 99.75,
           "p75_days_to_pass": 192.65625,
-          "median_days_to_fail": 46.083333333333336
+          "median_days_to_fail": 46.083333333333336,
+          "distinct_fail_days": 4,
+          "top_fail_days": {
+            "2025-10-10": 21,
+            "2024-08-05": 11,
+            "2025-02-03": 9,
+            "2025-04-07": 1
+          }
         }
       }
     },
@@ -155,7 +190,11 @@
           },
           "median_days_to_pass": 396.7916666666667,
           "p75_days_to_pass": 410.7916666666667,
-          "median_days_to_fail": 260.9166666666667
+          "median_days_to_fail": 260.9166666666667,
+          "distinct_fail_days": 1,
+          "top_fail_days": {
+            "2025-10-10": 75
+          }
         },
         "ftmo_phase1": {
           "attempts": 131,
@@ -166,7 +205,9 @@
           "fail_reasons": {},
           "median_days_to_pass": 460.5,
           "p75_days_to_pass": 823.2291666666667,
-          "median_days_to_fail": NaN
+          "median_days_to_fail": NaN,
+          "distinct_fail_days": 0,
+          "top_fail_days": {}
         },
         "funding_pips_phase1": {
           "attempts": 131,
@@ -177,7 +218,9 @@
           "fail_reasons": {},
           "median_days_to_pass": 374.5416666666667,
           "p75_days_to_pass": 444.9166666666667,
-          "median_days_to_fail": NaN
+          "median_days_to_fail": NaN,
+          "distinct_fail_days": 0,
+          "top_fail_days": {}
         }
       }
     },
@@ -213,7 +256,15 @@
           },
           "median_days_to_pass": 96.25,
           "p75_days_to_pass": 155.375,
-          "median_days_to_fail": 155.91666666666666
+          "median_days_to_fail": 155.91666666666666,
+          "distinct_fail_days": 6,
+          "top_fail_days": {
+            "2025-10-10": 42,
+            "2025-09-22": 11,
+            "2024-12-09": 7,
+            "2024-06-07": 5,
+            "2024-10-01": 4
+          }
         },
         "ftmo_phase1": {
           "attempts": 131,
@@ -227,7 +278,12 @@
           },
           "median_days_to_pass": 97.375,
           "p75_days_to_pass": 192.0,
-          "median_days_to_fail": 218.91666666666666
+          "median_days_to_fail": 218.91666666666666,
+          "distinct_fail_days": 2,
+          "top_fail_days": {
+            "2025-10-10": 58,
+            "2024-04-13": 5
+          }
         },
         "funding_pips_phase1": {
           "attempts": 131,
@@ -241,7 +297,12 @@
           },
           "median_days_to_pass": 108.3125,
           "p75_days_to_pass": 176.66666666666666,
-          "median_days_to_fail": 215.41666666666666
+          "median_days_to_fail": 215.41666666666666,
+          "distinct_fail_days": 2,
+          "top_fail_days": {
+            "2025-10-10": 47,
+            "2024-04-13": 5
+          }
         }
       }
     }

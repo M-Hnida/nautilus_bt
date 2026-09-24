@@ -1,0 +1,267 @@
+{
+  "trade_start": "2024-03-07",
+  "every_days": 7,
+  "barrier_marking": "close",
+  "strategies": {
+    "prop_firm_multi_factor": {
+      "universe_size": 10,
+      "sizing": {
+        "cushion_multiplier": 5.0,
+        "gear_cap": 0.4
+      },
+      "full_period": {
+        "total_return": 0.22320443875360185,
+        "sharpe": 1.0954246986353178,
+        "sortino": 1.1763777642579125,
+        "max_drawdown_daily": 0.05895418235282926,
+        "worst_day_close": -0.02605822247882661,
+        "worst_day_intrabar": -0.06447463334590942,
+        "mean_gross_exposure": 0.07499818411060179,
+        "n_fills": 1085,
+        "total_commission": 617.5559822299999,
+        "total_funding": -280.52548603,
+        "n_days": 915
+      },
+      "challenges": {
+        "propr_1step": {
+          "attempts": 131,
+          "pass_rate": 0.4961832061068702,
+          "fail_rate": 0.0,
+          "undecided_rate": 0.5038167938931297,
+          "pass_rate_of_decided": 1.0,
+          "fail_reasons": {},
+          "median_days_to_pass": 183.95833333333334,
+          "p75_days_to_pass": 263.8333333333333,
+          "median_days_to_fail": NaN,
+          "distinct_fail_days": 0,
+          "top_fail_days": {}
+        },
+        "ftmo_phase1": {
+          "attempts": 131,
+          "pass_rate": 0.7099236641221374,
+          "fail_rate": 0.0,
+          "undecided_rate": 0.29007633587786263,
+          "pass_rate_of_decided": 1.0,
+          "fail_reasons": {},
+          "median_days_to_pass": 230.375,
+          "p75_days_to_pass": 436.1666666666667,
+          "median_days_to_fail": NaN,
+          "distinct_fail_days": 0,
+          "top_fail_days": {}
+        },
+        "funding_pips_phase1": {
+          "attempts": 131,
+          "pass_rate": 0.816793893129771,
+          "fail_rate": 0.0,
+          "undecided_rate": 0.18320610687022898,
+          "pass_rate_of_decided": 1.0,
+          "fail_reasons": {},
+          "median_days_to_pass": 189.29166666666666,
+          "p75_days_to_pass": 305.8333333333333,
+          "median_days_to_fail": NaN,
+          "distinct_fail_days": 0,
+          "top_fail_days": {}
+        }
+      }
+    },
+    "residual_fip_multi_factor": {
+      "universe_size": 26,
+      "sizing": {
+        "cushion_multiplier": 5.5,
+        "gear_cap": 0.45
+      },
+      "full_period": {
+        "total_return": 0.23805066281240017,
+        "sharpe": 0.849824702290969,
+        "sortino": 1.257429845208334,
+        "max_drawdown_daily": 0.0893385547116603,
+        "worst_day_close": -0.04465431631191863,
+        "worst_day_intrabar": -0.07565813522823217,
+        "mean_gross_exposure": 0.16572038974096337,
+        "n_fills": 6856,
+        "total_commission": 1734.3725264299999,
+        "total_funding": -41.59930526,
+        "n_days": 915
+      },
+      "challenges": {
+        "propr_1step": {
+          "attempts": 131,
+          "pass_rate": 0.48091603053435117,
+          "fail_rate": 0.03816793893129771,
+          "undecided_rate": 0.48091603053435117,
+          "pass_rate_of_decided": 0.9264705882352942,
+          "fail_reasons": {
+            "daily_loss": 5
+          },
+          "median_days_to_pass": 136.83333333333334,
+          "p75_days_to_pass": 185.375,
+          "median_days_to_fail": 312.0833333333333,
+          "distinct_fail_days": 1,
+          "top_fail_days": {
+            "2025-02-03": 5
+          }
+        },
+        "ftmo_phase1": {
+          "attempts": 131,
+          "pass_rate": 0.6335877862595419,
+          "fail_rate": 0.06870229007633588,
+          "undecided_rate": 0.2977099236641222,
+          "pass_rate_of_decided": 0.9021739130434783,
+          "fail_reasons": {
+            "daily_loss": 9
+          },
+          "median_days_to_pass": 148.58333333333334,
+          "p75_days_to_pass": 217.72916666666669,
+          "median_days_to_fail": 32.083333333333336,
+          "distinct_fail_days": 1,
+          "top_fail_days": {
+            "2025-02-03": 9
+          }
+        },
+        "funding_pips_phase1": {
+          "attempts": 131,
+          "pass_rate": 0.7099236641221374,
+          "fail_rate": 0.061068702290076333,
+          "undecided_rate": 0.2290076335877863,
+          "pass_rate_of_decided": 0.9207920792079208,
+          "fail_reasons": {
+            "daily_loss": 8
+          },
+          "median_days_to_pass": 130.125,
+          "p75_days_to_pass": 227.83333333333334,
+          "median_days_to_fail": 28.583333333333336,
+          "distinct_fail_days": 1,
+          "top_fail_days": {
+            "2025-02-03": 8
+          }
+        }
+      }
+    },
+    "daily_multi_factor": {
+      "universe_size": 10,
+      "sizing": {
+        "cushion_multiplier": 5.0,
+        "gear_cap": 0.4
+      },
+      "full_period": {
+        "total_return": 0.1122947355480024,
+        "sharpe": 1.1674458068364397,
+        "sortino": 1.4672859604853747,
+        "max_drawdown_daily": 0.03433343452623597,
+        "worst_day_close": -0.016650164668863265,
+        "worst_day_intrabar": -0.041916544562176306,
+        "mean_gross_exposure": 0.04415573948767213,
+        "n_fills": 546,
+        "total_commission": 191.44067455,
+        "total_funding": -147.48368775,
+        "n_days": 915
+      },
+      "challenges": {
+        "propr_1step": {
+          "attempts": 131,
+          "pass_rate": 0.22137404580152673,
+          "fail_rate": 0.0,
+          "undecided_rate": 0.7786259541984732,
+          "pass_rate_of_decided": 1.0,
+          "fail_reasons": {},
+          "median_days_to_pass": 750.0416666666666,
+          "p75_days_to_pass": 799.375,
+          "median_days_to_fail": NaN,
+          "distinct_fail_days": 0,
+          "top_fail_days": {}
+        },
+        "ftmo_phase1": {
+          "attempts": 131,
+          "pass_rate": 0.26717557251908397,
+          "fail_rate": 0.0,
+          "undecided_rate": 0.732824427480916,
+          "pass_rate_of_decided": 1.0,
+          "fail_reasons": {},
+          "median_days_to_pass": 460.5,
+          "p75_days_to_pass": 823.2291666666667,
+          "median_days_to_fail": NaN,
+          "distinct_fail_days": 0,
+          "top_fail_days": {}
+        },
+        "funding_pips_phase1": {
+          "attempts": 131,
+          "pass_rate": 0.2824427480916031,
+          "fail_rate": 0.0,
+          "undecided_rate": 0.7175572519083969,
+          "pass_rate_of_decided": 1.0,
+          "fail_reasons": {},
+          "median_days_to_pass": 374.5416666666667,
+          "p75_days_to_pass": 444.9166666666667,
+          "median_days_to_fail": NaN,
+          "distinct_fail_days": 0,
+          "top_fail_days": {}
+        }
+      }
+    },
+    "adaptive_trend_reversion": {
+      "universe_size": 10,
+      "sizing": {
+        "cushion_multiplier": 5.0,
+        "gear_cap": 0.4
+      },
+      "full_period": {
+        "total_return": 0.0021872374239981784,
+        "sharpe": 0.06144674606585405,
+        "sortino": 0.05970936597377747,
+        "max_drawdown_daily": 0.1329737057860449,
+        "worst_day_close": -0.034964734983748524,
+        "worst_day_intrabar": -0.06966221301869813,
+        "mean_gross_exposure": 0.10310452163944629,
+        "n_fills": 1650,
+        "total_commission": 952.68819372,
+        "total_funding": -577.47718979,
+        "n_days": 915
+      },
+      "challenges": {
+        "propr_1step": {
+          "attempts": 131,
+          "pass_rate": 0.29770992366412213,
+          "fail_rate": 0.12213740458015267,
+          "undecided_rate": 0.5801526717557253,
+          "pass_rate_of_decided": 0.7090909090909091,
+          "fail_reasons": {
+            "daily_loss": 16
+          },
+          "median_days_to_pass": 94.41666666666667,
+          "p75_days_to_pass": 143.95833333333331,
+          "median_days_to_fail": 68.41666666666667,
+          "distinct_fail_days": 1,
+          "top_fail_days": {
+            "2025-10-10": 16
+          }
+        },
+        "ftmo_phase1": {
+          "attempts": 131,
+          "pass_rate": 0.6335877862595419,
+          "fail_rate": 0.0,
+          "undecided_rate": 0.36641221374045807,
+          "pass_rate_of_decided": 1.0,
+          "fail_reasons": {},
+          "median_days_to_pass": 146.91666666666666,
+          "p75_days_to_pass": 299.66666666666663,
+          "median_days_to_fail": NaN,
+          "distinct_fail_days": 0,
+          "top_fail_days": {}
+        },
+        "funding_pips_phase1": {
+          "attempts": 131,
+          "pass_rate": 0.732824427480916,
+          "fail_rate": 0.0,
+          "undecided_rate": 0.26717557251908397,
+          "pass_rate_of_decided": 1.0,
+          "fail_reasons": {},
+          "median_days_to_pass": 145.9375,
+          "p75_days_to_pass": 283.0833333333333,
+          "median_days_to_fail": NaN,
+          "distinct_fail_days": 0,
+          "top_fail_days": {}
+        }
+      }
+    }
+  }
+}
