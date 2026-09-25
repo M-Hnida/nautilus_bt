@@ -1,205 +1,132 @@
 # VectorFlow & Hyperbot
 
-Plateforme quantitative institutionnelle en architecture découplée à deux tiers pour la recherche d'alpha, l'optimisation paramétrique et le déploiement en direct avec contrôle des barrières de risque.
+Systematic crypto-perpetual research and execution, built so that a backtest number means what a
+live account would have experienced. **VectorFlow** is the research tier (vectorbt exploration, an
+exact event-accurate simulator, the validation battery); **Hyperbot** is the NautilusTrader tier
+(event-driven verification of the same logic, and live execution).
 
-> [!IMPORTANT]
-> **Garde-fous & Invariants** — Tout agent et contributeur doit respecter strictement [`AGENTS.md`](AGENTS.md) et [`METHODOLOGY.md`](METHODOLOGY.md).  
-> Invariants non négociables :
-> 1. **Zéro fabrication** : Chaque métrique, ratio de Sharpe ou valeur de drawdown rapportée doit provenir directement de l'exécution active du code.
-> 2. **Rapport d'échec direct** : Tout échec de stress test, ablation ou rupture de barrière doit être reporté comme un échec (aucune inversion narrative).
-> 3. **Réalisme d'exécution & Lag causal** : Tout signal exécuté doit inclure un lag réaliste (`.shift(1)` ou fill sur `open[t+1]`). Une protection (stop-loss, circuit breaker, CPPI) ne peut être annoncée que si elle est activement simulée dans le moteur.
-> 4. **Précision statistique** : Ne pas confondre IID bootstrap et Block Bootstrap stationnaire (Politis & Romano 1994).
+> Rules for every contributor and agent: [`AGENTS.md`](AGENTS.md) (zero fabrication, failures
+> reported as failures, causal execution, precise statistics, validation before production, lean
+> code). Research process: [`.claude/skills/quant-strategy-research/SKILL.md`](.claude/skills/quant-strategy-research/SKILL.md).
+> Engineering contracts and measured evidence: [`METHODOLOGY.md`](METHODOLOGY.md).
 
----
+## Architecture
 
-## Architecture à Deux Tiers
-
-Le projet sépare rigoureusement la recherche d'alpha vectorisée du moteur d'exécution événementielle et de vérification institutionnelle :
-
-```mermaid
-graph TD
-    A[Données Historiques & Live CCXT / Hyperliquid] --> B[Tier 1: VectorFlow Research Lab]
-    B -->|Hypothèses & Paramètres Éprouvés| C[Tier 2: Hyperbot Execution & Verification]
-    B --> D[VectorBT: Grilles, Facteurs, Sweeps 40+ Actifs]
-    C --> E[NautilusTrader: Moteur Événementiel Sub-Seconde]
-    C --> F[Live Gateways: Bybit V5 & Hyperliquid L1]
-    C --> G[Reconciliation: Écart Live vs Backtest]
+```text
+ data/ (hourly OHLCV + funding)          config/runs/*.yaml (RunSpec)      config/venues/*.yaml (lot specs)
+            │                                        │                                 │
+            └──────────────► vectorflow.sim.market.load_market ◄───────────────────────┘
+                              canonical panel: quantized bars stamped at close, point-in-time
+                              listing (tradable / quoted / forced exit), exact funding schedule
+                                             │
+                     strategy signal: f(frames, params, timeframe) -> unit weights (causal)
+                                             │
+             ┌───────────────────────────────┼────────────────────────────────┐
+             ▼                               ▼                                ▼
+   vectorbt screen / tier-1        exact research engine              NautilusTrader engine
+   (fast, idealised)               vectorflow.sim.simulator           hyperbot.backtest.target_weight_harness
+                                   Numba loop + NETTING ledger        TargetWeightStrategy + funding module
+                                             │                                │
+                                             └──── same policy_step kernel ───┘
+                                   (sizing: fixed / CPPI, deadband, lot rounding, min notional,
+                                    daily-loss breaker, prop barriers, profit target, delistings)
+                                             │
+                        parity audit (every bar, every fill)  ·  validation battery  ·  live node
 ```
 
-### 1. Tier 1 : `vectorflow` (Laboratoire de Recherche VectorBT)
-- **Rôle** : Exploration de facteurs, criblage cross-sectionnel haute largeur ($40+$ actifs), balayage paramétrique et validation statistique rapide.
-- **Moteur** : **VectorBT**.
-- **Sémantique d'exécution** : Remplissage vectorisé au niveau barre avec décalage causal strict (`.shift(1)`), friction modélisée proportionnellement aux transactions (`fee_rate + slippage`).
-- **Structure** :
-  ```
-  vectorflow/
-  ├── backtest/      # BacktestRunner canonique (`python -m vectorflow.backtest`), ablation, métriques
-  ├── core/          # Configuration, data loader, registre statique, chemins, CPPI canonique (cppi.py), contrats
-  ├── strategies/    # 4 stratégies enregistrées avec signatures vbt.Portfolio
-  ├── optimization/  # Grid search exhaustif et Monte Carlo paramétrique
-  ├── validation/    # Block-bootstrap stationnaire, purged CV / CPCV, DSR / PBO, régimes, latence & friction, brackets intraday
-  ├── visualization/ # Indicateurs graphiques et tracés Plotly
-  └── utils/         # stats.py (Sharpe/Sortino/MaxDD canoniques), métriques de portefeuille, validateur de config
-  ```
+**One implementation of every decision.** The signal function and the compiled
+`vectorflow.sim.policy.policy_step` kernel are shared by the research engine, the Nautilus backtest
+and the live strategy. The engines can only disagree on accounting, and
+`python -m hyperbot.validation.parity <spec>` checks that: equity gap ≤ 1e-6 × capital on every
+bar, identical fills, identical prop verdict, no rejected orders.
 
-### 2. Tier 2 : `hyperbot` (Exécution & Vérification Institutionnelle NautilusTrader)
-- **Rôle** : Nœud de trading live sous contraintes de prop firm, disjoncteurs Start-of-Day (SOD) en temps réel, simulation d'ordres réalistes et audit de réconciliation balance live.
-- **Moteur** : **NautilusTrader** (moteur événementiel ; parité avec le moteur de recherche : [`METHODOLOGY.md`](METHODOLOGY.md) §9).
-- **Sémantique d'exécution** : Fills événementiels au tick/barre, ordres limites/IOC, modélisation fine du carnet d'ordres, disjoncteur SOD (-80 bps à -220 bps de l'équité à 00:00 UTC), et barrière statique absorbante (arrêt immédiat sur plancher $23,500).
-- **Structure** :
-  ```
-  hyperbot/
-  ├── strategies/    # target_weight.py : stratégie Nautilus générique (signal + ExecutionPolicy partagés)
-  ├── backtest/      # target_weight_harness.py : backtest Nautilus de n'importe quel RunSpec
-  ├── execution/     # Nœuds live (nodes/), venues Bybit V5 / Propr (venues/)
-  ├── monitoring/    # Snapshot de compte, payout / risque de ruine
-  └── validation/    # Vérification statistique des sorties Nautilus, réconciliation balance live
-  ```
+**Execution realism.** Decisions are taken at the signal-bar close and fill one execution bar
+later (same-bar fills are labelled UNREALISTIC). Fees + slippage are charged on traded notional;
+perpetual funding settles on the pre-trade position (4h and 8h intervals); orders respect venue lot
+steps and minimum notional; symbols trade only while listed, are frozen on missing bars (no fills at
+invented prices) and are force-closed on delisting.
 
-### 3. Périphérie
-  ```
-  config/            # YAML par stratégie (validation Pydantic fail-closed)
-  scripts/           # Outils exécutables (à plat) ; research/ = expériences one-shot
-  tests/             # Suite pytest
-  reports/           # Artefacts d'audit trackés (JSON / MD)
-  plots/, artifacts/ # Sorties générées (gitignorées sauf plots/signal_composite.json)
-  ```
+### Layers
 
----
+| Layer | Where | Role |
+| :--- | :--- | :--- |
+| Run specification | `vectorflow/sim/spec.py`, `config/runs/*.yaml` | Strategy + params, universe, window, execution (timeframes, delay, costs, funding), sizing, deadband, optional prop rules |
+| Market panel | `vectorflow/sim/market.py` | Loads `data/` (or `data/<source>/`), aligns, quantizes to Nautilus precision, listing masks, funding settlements |
+| Signals | `vectorflow/sim/signals.py` (`SIGNALS`) | Causal unit-weight functions; `blend` combines sleeves |
+| Policy | `vectorflow/sim/policy.py` | Numba `policy_step`: every order decision, both engines |
+| Research engine | `vectorflow/sim/simulator.py` | Compiled bar loop, NETTING ledger; `run_vectorbt_screen` for the idealised screen |
+| Research protocol | `vectorflow/sim/research.py` | Research window / locked holdout, rolling prop challenges, drop-one `ablate`, trial ledger (`reports/research_ledger.jsonl`) |
+| Validation battery | `vectorflow/validation/battery.py`, `cli.py` | OOS split, stationary block bootstrap, prop barrier MC, stress, deflated Sharpe, CPCV, regimes, walk-forward -- any daily-return series, either engine |
+| Nautilus tier | `hyperbot/strategies/target_weight.py`, `hyperbot/backtest/target_weight_harness.py` | Same signal + policy inside NautilusTrader; funding booked to the cash ledger |
+| Live | `hyperbot/execution/venues/` | Bybit V5 and Propr executors (see `TODO.MD` for the live backlog) |
+| Legacy vectorbt strategies | `vectorflow/strategies/*.py`, `vectorflow/backtest/` | `create_portfolio(data, params)` strategies with `config/<name>.yaml`; still runnable via `python -m vectorflow.backtest` |
 
-## Comparaison des Moteurs & Sémantique
+Dependency direction is one-way: `hyperbot → vectorflow`. vectorflow never imports hyperbot (the
+validation CLI takes the engine as a parameter).
 
-| Propriété | Tier 1 : VectorBT (`vectorflow`) | Tier 2 : NautilusTrader (`hyperbot`) |
-|---|---|---|
-| **Objectif principal** | Génération d'hypothèses, tri factoriel, grilles d'optimisation | Exécution temps réel, barrières prop firm, vérification institutionnelle |
-| **Résolution temporelle** | Barres discrètes (1h, 1d) vectorisées en matrices NumPy | Événements asynchrones sub-milliseconde, ticks & barres OHLCV |
-| **Exécution & Fills** | `from_orders(..., size_type="targetpercent")` décalé de 1 barre | Machine à états d'ordres (Submitted, Accepted, Filled), slippage IOC |
-| **Gestion des barrières** | Simulation de trajectoires post-hoc (Monte Carlo) | Disjoncteur actif au sein de la boucle de trading (`on_quote_tick`) |
-| **Friction & Coûts** | Modèle linéaire sur notionnel tradé (0.04% fee + 0.01% slip) | Tiers de frais maker/taker d'échange, slippage empirique au tick |
-| **Source de Vérité** | Équité théorique de recherche | Balance réelle de compte et réconciliation post-session |
+## Research workflow
 
----
+**Tier 1 -- explore** (minutes per idea): one plain vectorbt file, parameter grids, fills one bar
+after the decision, fees + slippage, search on an early split and read a later split; judge plateaus,
+not the best cell. Template: `scripts/research/explore_short_horizon.py`. Validate a promising cell
+in place with `from vectorflow.validation import run_battery`.
 
-## Installation
-
-Prérequis : **Python ≥ 3.12**.
+**Tier 2 -- validate** (survivors only):
 
 ```bash
-pip install -e .
-# ou
-pip install -r requirements.txt
+python -m vectorflow.sim <spec> --screen                      # exact engine (+ vectorbt screen)
+python -m vectorflow.validation <spec> --grid key=v1,v2        # battery + walk-forward, research window
+python -m hyperbot.validation.parity <spec>                    # Nautilus must reconcile
+python -m hyperbot.validation.verification <spec>              # battery on Nautilus (same numbers)
+python -m vectorflow.validation <spec> --window holdout --open-holdout   # once, final candidate
 ```
 
-> [!WARNING]
-> **Contrainte Plotly** : `plotly` doit impérativement rester en `< 6`. VectorBT enregistre un thème interne qui référence `scattermapbox`, retiré dans Plotly 7. La contrainte est fixée dans `pyproject.toml` et `requirements.txt`.
+Rolling prop-challenge pass/fail rates on real paths: `vectorflow.sim.research.evaluate_candidate`.
+Every evaluation is appended to the trial ledger; the deflated Sharpe charges for all of them.
 
----
+### Adding a strategy (current)
 
-## Démarrage Rapide
+1. Signal function in `vectorflow/sim/signals.py`, added to `SIGNALS`; add its params to the
+   prefix-invariance test in `tests/test_sim_parity.py` (catches lookahead).
+2. Run spec: copy `config/runs/ts_trend_4h.yaml`, set `strategy:`; add a `prop:` block for a challenge.
+3. Run the tier-2 commands above.
 
-### Nouvelle stratégie en 3 étapes (moteur exact `vectorflow.sim`, METHODOLOGY §9)
+**In progress:** moving to *one file per strategy* in `vectorflow/strategies/` (signal and/or
+`create_portfolio`, defaults, grid, universe), discovered automatically and validated with
+`python -m vectorflow.validation <strategy>` / `--all`. Until that lands, the steps above apply.
 
-1. Écrire une fonction signal causale dans `vectorflow/sim/signals.py` (modèle : `ts_trend_signal`) et l'ajouter à `SIGNALS`.
-2. Copier `config/runs/ts_trend_4h.yaml`, pointer `strategy:` dessus ; ajouter un bloc `prop:` pour un challenge.
-3. `python -m vectorflow.sim <run> --screen` (itérer avec `--set clé=valeur`), puis `python -m hyperbot.validation.parity <run>`.
-
-### Recherche (skill : `.claude/skills/quant-strategy-research/SKILL.md`)
+## Data
 
 ```bash
-# Tier 1 -- exploration : un fichier vectorbt par idée, grilles de paramètres (modèle)
-python -m scripts.research.explore_short_horizon
-
-# Tier 2 -- moteur exact (règles prop, lots, funding) sur un RunSpec config/runs/*.yaml
-python -m vectorflow.sim propr_prop_firm_mf --screen
-
-# Batterie de validation (AGENTS.md Rule 7) : OOS, bootstrap stationnaire, barrière prop,
-# stress, Sharpe déflaté, CPCV, régimes, walk-forward (--grid)
-python -m vectorflow.validation propr_prop_firm_mf --grid top_assets_count=3,5
+python scripts/download_binance_archive.py --start 2020-01 --top 60   # survivorship-free Binance USDT-M perps -> data/binance_um/
+python scripts/fetch_venue_specs.py                                  # Bybit lot steps -> config/venues/bybit_linear.yaml
 ```
 
-Depuis un fichier vectorbt : `from vectorflow.validation import run_battery` puis
-`run_battery(pf.returns(), label=..., rules={"target": 0.10, "max_loss": 0.06, "static": True})`.
+The archive download includes delisted perps (point-in-time universes) and exact funding
+settlements. `data/` is not tracked.
 
-### Exécution & Monitoring Hyperbot (Tier 2)
+## Install and test
+
+Python ≥ 3.12. `pip install -e .` (NautilusTrader: `pip install -e .[nautilus]`). `plotly` must stay
+`< 6` (vectorbt's theme registration).
 
 ```bash
-# Dashboard de monitoring live en mode console (Rich TUI)
-python -m hyperbot.monitoring.account --equity 29715.35
-
-# Parité recherche vs NautilusTrader sur un RunSpec (config/runs/*.yaml)
-python -m hyperbot.validation.parity propr_prop_firm_mf
-# Même batterie de validation, courbe d'équité NautilusTrader
-python -m hyperbot.validation.verification propr_prop_firm_mf
-
-# Réconciliation live vs backtest théorique
-python -m hyperbot.validation.reconciliation --demo
+pytest -q                                                   # full suite
+pytest tests/test_sim_parity.py tests/test_validation_cli.py -q   # engines, causality, battery
 ```
 
----
+## Repository layout
 
-## Stratégies Enregistrées
-
-Toutes les stratégies VectorFlow sont enregistrées statiquement dans le registre canonique unique [`vectorflow/strategies/__init__.py`](vectorflow/strategies/__init__.py) (`STRATEGIES`). [`vectorflow/core/portfolio_builder.py`](vectorflow/core/portfolio_builder.py) lie ce **même objet** — il n'existe aucun dictionnaire dupliqué ni alias `STRATEGY_REGISTRY` (contrat détaillé : [`METHODOLOGY.md`](METHODOLOGY.md) §8.1).
-
-| Identifiant | Fichier Source | Thème & Logique Quantitative |
-|---|---|---|
-| `daily_multi_factor` | [`vectorflow/strategies/daily_multi_factor.py`](vectorflow/strategies/daily_multi_factor.py) | Facteurs cross-sectionnels (momentum, funding slope, vol) sur 10 perps |
-| `prop_firm_multi_factor` | [`vectorflow/strategies/prop_firm_multi_factor.py`](vectorflow/strategies/prop_firm_multi_factor.py) | Multi-facteurs + dimensionnement dynamique CPPI pour barrières prop firm |
-| `residual_fip_multi_factor` | [`vectorflow/strategies/residual_fip_multi_factor.py`](vectorflow/strategies/residual_fip_multi_factor.py) | Momentum résiduel purgé du bêta + filtre Frog-In-The-Pan + gouvernance de corrélation + deadband d'inertie |
-
-Six stratégies (`emerald_reversion`, `pca_dispersion`, `pivot_trend`, `ts_momentum`, `diversified_hold`, `adaptive_trend_reversion`) ont été **retirées** du registre après mesure : voir [`METHODOLOGY.md`](METHODOLOGY.md) §8.1.2 pour les chiffres de falsification et les artefacts concernés.
-
-Côté NautilusTrader, une seule stratégie générique ([`hyperbot/strategies/target_weight.py`](hyperbot/strategies/target_weight.py)) exécute n'importe quel signal de `vectorflow/sim/signals.py`.
-
----
-
-## Configuration
-
-Toutes les configurations sont centralisées dans le dossier unique [`config/`](config/) :
-
-```
-config/
-├── daily_multi_factor.yaml
-├── propr_classic_1step.yaml
-├── prop_firm_multi_factor.yaml
-└── residual_fip_multi_factor.yaml
+```text
+vectorflow/  sim/ (spec, market, signals, policy, simulator, research)   validation/ (battery, cli, primitives)
+             strategies/ (legacy vectorbt strategies)   backtest/ (legacy runner, ablation)   core/   utils/   visualization/
+hyperbot/    strategies/target_weight.py   backtest/target_weight_harness.py   validation/ (parity, verification,
+             reconciliation)   execution/venues/   monitoring/
+config/      runs/ (run specs)   venues/ (lot specs)   <strategy>.yaml (legacy strategy configs; AGENTS.md Rule 7)
+scripts/     download_* / fetch_*   research/ (studies, explorations; one-shot)
+reports/     research_ledger.jsonl, validation/, parity_*.json, challenge scorecards
 ```
 
-Guide détaillé des hyperparamètres : [`config/CONFIG_GUIDE.md`](config/CONFIG_GUIDE.md).
+## License
 
----
-
-## Tests & Régression
-
-Exécution de la suite de tests complète :
-
-```bash
-pytest -q
-```
-
-Tests ciblés :
-```bash
-# Validation du laboratoire VectorFlow
-pytest tests/test_daily_multi_factor.py tests/test_residual_fip_multi_factor.py -q
-
-# Validation du moteur NautilusTrader & Live
-pytest tests/test_sim_parity.py tests/test_validation_cli.py tests/test_propr_executor.py -q
-
-# Validation du registre et de la résolution de configuration
-pytest tests/test_refactored_core.py -q
-```
-
----
-
-## Documentation de Référence
-
-- [`AGENTS.md`](AGENTS.md) — Règles fondamentales, invariants et protocole zéro fabrication.
-- [`.claude/skills/quant-strategy-research/SKILL.md`](.claude/skills/quant-strategy-research/SKILL.md) — Processus de recherche (hypothèse, signal causal, ablation systématique, holdout, registre d'essais, validation).
-- [`METHODOLOGY.md`](METHODOLOGY.md) — Contrats d'implémentation (§8, §9) et journal de recherche mesuré (§10).
-- [`TODO.MD`](TODO.MD) — Feuille de route et suivi des développements.
-
----
-
-## Licence
-
-MIT (voir [`pyproject.toml`](pyproject.toml)).
+MIT
