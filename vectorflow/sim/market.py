@@ -268,6 +268,7 @@ def load_market(spec: RunSpec) -> MarketData:
         "open", "high", "low", "close", "volume", "funding_raw", "funding_settle", "tradable", "force_exit",
         "quote_volume", "funding_settle_src")}
     instruments: Dict[str, InstrumentSpec] = {}
+    volume_scales: Dict[str, float] = {}
     for sym in spec.universe:
         f = frames[sym].reindex(open_time)
         listed = f["close"].notna().to_numpy()
@@ -276,8 +277,13 @@ def load_market(spec: RunSpec) -> MarketData:
         h = np.where(listed, np.fmax(h, np.fmax(o, c)), np.nan)
         lo = np.where(listed, np.fmin(lo, np.fmin(o, c)), np.nan)
         vol_raw = np.maximum(np.nan_to_num(f["volume"].to_numpy(dtype=np.float64)), 0.0)
-        if np.nanmax(vol_raw, initial=0.0) >= QUANTITY_MAX:
-            raise ValueError(f"{sym} volume exceeds the Nautilus Quantity range")
+        # Volumes beyond the Nautilus Quantity range are carried in units of 10^k base units;
+        # both engines see the same scaled series (signals use volume changes, not levels).
+        peak = float(np.max(vol_raw, initial=0.0))
+        volume_scales[sym] = 1.0
+        while peak / volume_scales[sym] >= QUANTITY_MAX:
+            volume_scales[sym] *= 10.0
+        vol_raw = vol_raw / volume_scales[sym]
 
         cols["open"].append(o)
         cols["high"].append(h)
@@ -357,7 +363,8 @@ def load_market(spec: RunSpec) -> MarketData:
         force_exit=stack["force_exit"].astype(bool),
         quote_volume=stack.get("quote_volume"),
         funding_settle_src=stack.get("funding_settle_src"),
-        meta={"native_resolution": str(native), "alignment": spec.alignment},
+        meta={"native_resolution": str(native), "alignment": spec.alignment,
+              "volume_scale": {s: v for s, v in volume_scales.items() if v != 1.0}},
     )
 
 
