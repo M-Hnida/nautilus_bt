@@ -13,6 +13,10 @@ Research engines over the canonical market panel.
 
 Per-bar order at close timestamp ts (identical in the Nautilus harness):
   funding settles on the pre-trade position -> policy decides -> orders fill at close[ts].
+
+Compiled functions here are NOT disk-cached (`@njit`, not `cache=True`): Numba invalidates a
+cached function only when its own file changes, so a caller in one module would keep serving
+stale machine code after a callee in another module changed.
 """
 
 from __future__ import annotations
@@ -75,7 +79,7 @@ def decision_matrix(weights: pd.DataFrame, market: MarketData) -> np.ndarray:
     return out
 
 
-@njit(cache=True)
+@njit
 def funding_payments(qty: np.ndarray, marks: np.ndarray, rates: np.ndarray) -> np.ndarray:
     """Per-position funding cash flow (longs pay a positive rate), rounded like Money."""
     out = np.empty(qty.shape[0])
@@ -84,7 +88,7 @@ def funding_payments(qty: np.ndarray, marks: np.ndarray, rates: np.ndarray) -> n
     return out
 
 
-@njit(cache=True)
+@njit
 def ledger_fill(
     j: int, delta: float, price: float, cost_rate: float,
     qty: np.ndarray, avg_px: np.ndarray, size_scale: float, balance: float,
@@ -110,7 +114,7 @@ def ledger_fill(
     return balance, fee
 
 
-@njit(cache=True)
+@njit
 def _simulate(
     ts_ns, day_key, close, low, high, funding_settle, decisions, has_decision, tradable, quoted, force_exit,
     initial_cash, cost_rate, stop_when_terminated,

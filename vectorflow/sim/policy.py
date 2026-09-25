@@ -23,6 +23,10 @@ Bar sequence inside `policy_step` (bar interval (ts - exec_tf, ts]):
 Unlisted symbols get a zero target and are never marked. Listed symbols without a real print
 on this bar (`quoted` false, e.g. an archive hole) are marked at their last price but receive no
 order of any kind -- rebalance, breaker, barrier, target or delisting exit wait for a real bar.
+
+Compiled functions here are NOT disk-cached (`@njit`, not `cache=True`): Numba invalidates a
+cached function only when its own file changes, so a caller in one module would keep serving
+stale machine code after a callee in another module changed.
 """
 
 from __future__ import annotations
@@ -84,7 +88,7 @@ class AccountView:
     avg_px: np.ndarray      # average open price per symbol (0 when flat)
 
 
-@njit(cache=True)
+@njit
 def _sod_basis(config: np.ndarray, equity: float, balance: float) -> float:
     basis = config[C_BASIS]
     if basis == 1.0:
@@ -94,13 +98,13 @@ def _sod_basis(config: np.ndarray, equity: float, balance: float) -> float:
     return equity
 
 
-@njit(cache=True)
+@njit
 def _flatten(qty: np.ndarray, quoted: np.ndarray, out_delta: np.ndarray) -> None:
     for j in range(qty.shape[0]):
         out_delta[j] = -qty[j] if (qty[j] != 0.0 and quoted[j]) else 0.0
 
 
-@njit(cache=True)
+@njit
 def _gear(config: np.ndarray, equity: float) -> float:
     if config[C_CPPI] == 0.0:
         return config[C_GROSS_SCALE]
@@ -110,7 +114,7 @@ def _gear(config: np.ndarray, equity: float) -> float:
     )
 
 
-@njit(cache=True)
+@njit
 def _rebalance(
     config: np.ndarray, fstate: np.ndarray, weights: np.ndarray, equity: float, close: np.ndarray, qty: np.ndarray,
     qty_step: np.ndarray, size_scale: np.ndarray, min_qty: np.ndarray, min_notional: np.ndarray,
@@ -161,7 +165,21 @@ def _rebalance(
     return count
 
 
-@njit(cache=True)
+@njit
+def _execute_pending(
+    config: np.ndarray, fstate: np.ndarray, istate: np.ndarray, pending: np.ndarray, equity: float,
+    close: np.ndarray, qty: np.ndarray, qty_step: np.ndarray, size_scale: np.ndarray, min_qty: np.ndarray,
+    min_notional: np.ndarray, tradable: np.ndarray, quoted: np.ndarray, out_delta: np.ndarray,
+) -> bool:
+    count = _rebalance(config, fstate, pending, equity, close, qty, qty_step, size_scale, min_qty, min_notional,
+                       tradable, quoted, out_delta)
+    istate[I_HAS_PENDING] = 0
+    if count > 0:
+        istate[I_REBALANCES] += 1
+    return count > 0
+
+
+@njit
 def policy_step(
     bar: int, ts_ns: int, day_key: int,
     close: np.ndarray, low: np.ndarray, high: np.ndarray,
@@ -251,20 +269,26 @@ def policy_step(
 
         fstate[S_HWM] = max(fstate[S_HWM], equity)
 
+    can_trade = istate[I_STARTED] == 1 and istate[I_TERMINATED] == 0 and istate[I_HALTED] == 0 and not flattened
+    executed = False
+    # A decision queued earlier that falls due exactly now executes BEFORE this bar's decision is
+    # queued (otherwise a signal as fast as the execution delay would overwrite every decision
+    # unexecuted). An older, overdue decision is superseded by the new one, never executed stale.
+    if (can_trade and istate[I_HAS_PENDING] == 1 and bar >= istate[I_PENDING_DUE]
+            and (bar == istate[I_PENDING_DUE] or not has_decision)):
+        executed = True
+        if _execute_pending(config, fstate, istate, pending, equity, close, qty, qty_step, size_scale,
+                            min_qty, min_notional, tradable, quoted, out_delta):
+            reason = 1
     if has_decision:
         for j in range(n):
             pending[j] = decision[j]
         istate[I_HAS_PENDING] = 1
         istate[I_PENDING_DUE] = bar + int(config[C_DELAY])
-    if (
-        istate[I_STARTED] == 1 and istate[I_TERMINATED] == 0 and istate[I_HALTED] == 0 and not flattened
-        and istate[I_HAS_PENDING] == 1 and bar >= istate[I_PENDING_DUE]
-    ):
-        count = _rebalance(config, fstate, pending, equity, close, qty, qty_step, size_scale, min_qty, min_notional,
-                           tradable, quoted, out_delta)
-        istate[I_HAS_PENDING] = 0
-        if count > 0:
-            istate[I_REBALANCES] += 1
+    # Zero-delay decisions execute on their own bar.
+    if can_trade and not executed and istate[I_HAS_PENDING] == 1 and bar >= istate[I_PENDING_DUE]:
+        if _execute_pending(config, fstate, istate, pending, equity, close, qty, qty_step, size_scale,
+                            min_qty, min_notional, tradable, quoted, out_delta):
             reason = 1
 
     for j in range(n):

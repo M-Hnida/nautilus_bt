@@ -123,6 +123,28 @@ def test_engines_reconcile_across_archive_holes_and_delisting() -> None:
         assert report["verdict"] == "PASS", (mode, report)
 
 
+def test_hourly_decisions_execute_with_delay() -> None:
+    """A signal as fast as the execution delay must still trade (decisions were once overwritten
+    by the next bar's decision before they came due, giving zero fills)."""
+    pytest.importorskip("nautilus_trader")
+    from hyperbot.backtest.target_weight_harness import run_nautilus
+    from hyperbot.validation.parity import compare_engines
+
+    spec = RunSpec.model_validate({
+        "name": "hourly_delay", "strategy": "ts_trend", "params": {"fast_window": 6, "slow_window": 24,
+                                                                   "allow_short": True},
+        "universe": ["BTCUSDT", "ETHUSDT", "SOLUSDT"], "start": "2025-02-01", "end": "2025-02-20", "warmup_days": 3,
+        "execution": {"signal_timeframe": "1h", "execution_delay_bars": 1},
+        "sizing": {"mode": "fixed", "gross_scale": 1.0},
+    })
+    market = load_market(spec)
+    weights = compute_signal(spec.strategy, market.frames(), spec.params, "1h")
+    research = run_simulation(spec, market, weights)
+    assert len(research.fills) > 20
+    report = compare_engines(research, run_nautilus(spec, market, weights), spec.initial_cash)
+    assert report["verdict"] == "PASS", report
+
+
 def test_netting_ledger_reduce_and_flip() -> None:
     qty, avg = np.zeros(1), np.zeros(1)
     balance, _ = ledger_fill(0, 2.0, 100.0, 0.001, qty, avg, 1000.0, 1_000.0)    # open long 2 @ 100, fee 0.2
