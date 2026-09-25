@@ -28,23 +28,35 @@ execution, precise statistical labels) apply to everything below.
 6. **The holdout is opened once**, for the final candidate. Looking twice turns it into
    in-sample data.
 
-## 2. Workflow (commands are real)
+## 2. Workflow: explore fast, validate once
+
+**Tier 1 - exploration (minutes per idea, no registry, no ledger, no Nautilus).** One plain
+vectorbt file per idea: load panels (`vectorflow.sim.load_market`), write or call the signal,
+run `vbt.Portfolio.from_orders` / `from_signals` over parameter grids. Template:
+`scripts/research/explore_short_horizon.py`. Rules:
+- fills one bar after the decision (`.shift(1)` or next open); fees + slippage on every order;
+  funding via `funding_adjusted_closes` when positions cross settlements;
+- search on an early split only and read a later split side by side (`range_split` or explicit
+  windows); the holdout (`HOLDOUT_START`) is never touched here;
+- judge plateaus (a region good across neighbours), never the best cell; print the grid size;
+- report stats from vectorbt itself (`pf.stats()`, `returns.vbt.returns(...).stats()`).
+
+**Tier 2 - validation (only for ideas that survive tier 1).**
 
 | Step | What | How |
 |---|---|---|
-| 1 | Hypothesis + pre-registered criteria | Write them in the candidate's `hypothesis` string / research script docstring |
-| 2 | Signal | A function in `vectorflow/sim/signals.py`: `f(frames, params, signal_tf) -> unit weights` stamped at decision time (signal-bar close); NaN row = hold. Register in `SIGNALS`. Template: `ts_trend_signal`. Sleeves combine with `blend`. |
+| 1 | Hypothesis + pre-registered criteria, committed before runs | Research script docstring |
+| 2 | Signal | A function in `vectorflow/sim/signals.py`: `f(frames, params, signal_tf) -> unit weights` stamped at decision time (signal-bar close); NaN row = hold. Register in `SIGNALS`. Sleeves combine with `blend`. |
 | 3 | Causality | `pytest tests/test_sim_parity.py` - prefix invariance catches any lookahead automatically |
-| 4 | Quick look | `python -m vectorflow.sim <run_spec> --screen` (`--set key=value` to iterate). The vectorbt screen is idealised: rank ideas with it, never quote it |
-| 5 | Research evaluation | `vectorflow.sim.research.evaluate_candidate(label, hypothesis, spec)` - research window only, rolling challenges, appended to `reports/research_ledger.jsonl` |
-| 6 | Ablation (mandatory) | `vectorflow.sim.research.ablate(label, spec, variants)` - see §4 |
-| 7 | Stability | Evaluate neighbouring parameter values; report the spread, not the best |
-| 8 | Holdout, once | Final candidate only, on data from `HOLDOUT_START` |
-| 9 | Validation battery | §5 |
-| 10 | Engine parity | `python -m hyperbot.validation.parity <run_spec>` must PASS |
-| 11 | Paper, then small live | Reconcile live equity against the backtest (`hyperbot/validation/reconciliation.py`) |
+| 4 | Exact evaluation | `vectorflow.sim.research.evaluate_candidate(label, hypothesis, spec)` - prop rules, lots, funding, rolling challenges, appended to `reports/research_ledger.jsonl` |
+| 5 | Ablation (mandatory) | `vectorflow.sim.research.ablate(label, spec, variants)` - see §4 |
+| 6 | Stability | Neighbouring parameter values; report the spread, not the best |
+| 7 | Holdout, once | Final candidate only, on data from `HOLDOUT_START` |
+| 8 | Validation battery | §5 |
+| 9 | Engine parity | `python -m hyperbot.validation.parity <run_spec>` must PASS |
+| 10 | Paper, then small live | Reconcile live equity against the backtest (`hyperbot/validation/reconciliation.py`) |
 
-Examples of complete research scripts: `scripts/research/research_round1.py`.
+Examples: `scripts/research/carry_study.py` (pre-registered), `scripts/research/carry_study2.py`.
 
 ## 3. Data, windows and sample size
 
