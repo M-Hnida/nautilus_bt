@@ -54,8 +54,16 @@ FROZEN_PARAMS: Dict[str, Any] = {"n_per_side": 5, "funding_window": 7, "vol_wind
 COSTS = {"fee_rate": 0.00075, "slippage_rate": 0.0001}
 
 
-def candidates() -> List[str]:
-    return pd.read_csv(DATA_DIRECTORY / "binance_um" / "candidates_top60.csv", header=None)[0].tolist()
+def candidates(window: tuple) -> List[str]:
+    """Candidate perps with at least a month of bars inside `window` (others can never trade in it)."""
+    start, end = pd.Timestamp(window[0], tz="UTC"), pd.Timestamp(window[1], tz="UTC")
+    names = pd.read_csv(DATA_DIRECTORY / "binance_um" / "candidates_top60.csv", header=None)[0].tolist()
+    keep = []
+    for sym in names:
+        days = pd.read_csv(DATA_DIRECTORY / "binance_um" / "daily" / f"{sym}.csv", index_col=0, parse_dates=True).index
+        if ((days >= start) & (days <= end)).sum() >= 30:
+            keep.append(sym)
+    return keep
 
 
 def carry_spec(params: Dict[str, Any], sizing: Dict[str, Any], universe: List[str], costs: Dict[str, float]) -> RunSpec:
@@ -72,7 +80,7 @@ PROPR_CPPI = {"mode": "cppi", "cushion_multiplier": 5.0, "gear_cap": 0.3, "floor
 
 
 def phase_a() -> None:
-    universe = candidates()
+    universe = candidates(PHASE_A)
     main = evaluate_candidate("carry_A_main", "Frozen carry, unseen 2020-2024, point-in-time universe.",
                               carry_spec(FROZEN_PARAMS, FIXED, universe, COSTS), [], window=PHASE_A)
     print(format_result(main), flush=True)
@@ -105,7 +113,7 @@ def phase_a() -> None:
 
 
 def phase_b() -> None:
-    universe = candidates()
+    universe = candidates((PHASE_B_START, "2026-12-31"))
     res = evaluate_candidate("carry_B_holdout", "HOLDOUT: frozen model sized for Propr, opened once.",
                              carry_spec(FROZEN_PARAMS, PROPR_CPPI, universe, COSTS), ["propr_1step"],
                              window=(PHASE_B_START, "2026-12-31"), open_holdout=True)
