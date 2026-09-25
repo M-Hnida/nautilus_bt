@@ -72,3 +72,7 @@ All agents operating in this repository must strictly adhere to [METHODOLOGY.md]
   4. **Exchange Lot & Order Constraints**: Discrete lot step sizes (`qty_step`) and minimum order notionals (e.g. $5 min notional on Bybit) must be enforced. Unexecutable sub-lot or sub-notional dust allocations are strictly forbidden in research and production.
   5. **Synchronous Warmup Windows**: Both engines must initialize trading on the exact same chronological bar (`warmup_bars` parity), eliminating artificial cash drag offsets.
 - **Parity Audit Requirement**: Any production strategy must be cross-verified across both engines. Daily equity trajectories must be reconciled, and discrepancies exceeding audited tolerances must be root-cause investigated, resolved, and documented before live deployment.
+
+### Rule 9: Lean Code -- Reuse Native Engine Output
+- Before adding any metric, statistic or helper, print what the engines already report -- vectorbt (`Portfolio.stats()`, `returns.vbt.returns(...).stats()`, trade records) and NautilusTrader (`portfolio.analyzer` statistics, fills / positions reports) -- and reuse it. Implement only what neither provides (e.g. prop-rule verdicts, gross exposure, funding paid).
+- Prefer deleting duplicated logic over adding new code. Note NautilusTrader's analyzer annualises with 252 days; crypto research uses 365.

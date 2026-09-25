@@ -29,6 +29,7 @@ from numba import njit
 
 from vectorflow.sim.market import MarketData, load_market
 from vectorflow.sim.policy import (
+    return_stats,
     I_HALTED,
     I_STATUS,
     I_TERMINATED,
@@ -43,7 +44,6 @@ from vectorflow.sim.policy import (
 )
 from vectorflow.sim.signals import compute_signal
 from vectorflow.sim.spec import RunSpec
-from vectorflow.utils.stats import annualized_sharpe, max_drawdown
 from vectorflow.validation.funding_ledger import funding_adjusted_closes
 
 MONEY_PRECISION: int = 8  # USDT precision in Nautilus
@@ -306,7 +306,7 @@ def run_vectorbt_screen(
     if spec.trade_start is not None:
         equity = equity[equity.index >= spec.trade_start]
     daily = daily_equity(equity, spec.prop.daily_reset_hour if spec.prop else 0)
-    rets = daily.pct_change().dropna()
+    stats = return_stats(daily, equity, market.exec_timeframe)
     return {
         "engine": "vectorbt_screen",
         "portfolio": portfolio,
@@ -314,8 +314,7 @@ def run_vectorbt_screen(
         "summary": {
             "final_equity": float(equity.iloc[-1]),
             "total_return": float(equity.iloc[-1] / spec.initial_cash - 1.0),
-            "sharpe": annualized_sharpe(rets.to_numpy()) if len(rets) else 0.0,
-            "max_drawdown_daily": max_drawdown(daily.to_numpy()) if len(daily) else 0.0,
+            **stats,
             "n_orders": int(portfolio.orders.count()),
             "gear": float(gear),
             "not_modelled": ["equity-path sizing (CPPI uses initial gear)", "lot rounding", "min notional",

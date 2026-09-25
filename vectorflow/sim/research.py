@@ -152,7 +152,8 @@ def evaluate_candidate(
         "full_period": {k: full[k] for k in (
             "total_return", "annual_return", "sharpe", "sharpe_se", "sortino", "max_drawdown_daily", "calmar",
             "worst_day_close", "worst_day_intrabar", "mean_gross_exposure", "return_per_gross", "n_fills",
-            "total_commission", "total_funding", "fee_share_of_gross_pnl", "calendar_year_returns")},
+            "total_commission", "total_funding", "fee_share_of_gross_pnl", "calendar_year_returns",
+            "annual_vol", "traded_notional")},
         "challenges": {},
     }
     for name in (list(RULE_SETS) if rule_sets is None else rule_sets):
@@ -168,19 +169,13 @@ def evaluate_candidate(
 
 
 def _profit_ratios(full: Dict[str, Any], daily: pd.Series, initial_cash: float) -> Dict[str, Any]:
-    """Capital efficiency: what the edge earns per unit of capital, drawdown and cost."""
-    years = max((daily.index[-1] - daily.index[0]) / pd.Timedelta(days=365.25), 1e-9) if len(daily) > 1 else float("nan")
-    growth = float(daily.iloc[-1] / daily.iloc[0]) if len(daily) > 1 else 1.0
-    annual = growth ** (1.0 / years) - 1.0 if growth > 0 else -1.0
+    """Capital efficiency the engines do not report: return per unit of gross, fee share, years."""
     gross = full["mean_gross_exposure"]
-    dd = full["max_drawdown_daily"]
     # Gross P&L before fees = equity change + fees (funding stays in: it is part of the edge).
     pnl_before_fees = (full["final_equity"] - initial_cash) + full["total_commission"]
     yearly = daily.groupby(daily.index.year).agg(["first", "last"])
     return {
-        "annual_return": annual,
-        "return_per_gross": annual / gross if gross > 0 else float("nan"),
-        "calmar": annual / dd if dd > 0 else float("nan"),
+        "return_per_gross": full["annual_return"] / gross if gross > 0 else float("nan"),
         "fee_share_of_gross_pnl": full["total_commission"] / pnl_before_fees if pnl_before_fees > 0 else float("nan"),
         "calendar_year_returns": {int(y): float(r["last"] / r["first"] - 1.0) for y, r in yearly.iterrows()},
     }
@@ -270,7 +265,9 @@ def format_result(result: Dict[str, Any]) -> str:
              f"(SE {f['sharpe_se']:.2f}) maxDD {f['max_drawdown_daily']:.1%} calmar {f['calmar']:.2f} "
              f"worst day {f['worst_day_close']:+.2%} / intrabar {f['worst_day_intrabar']:+.2%} "
              f"gross {f['mean_gross_exposure']:.2f} fee share {f['fee_share_of_gross_pnl']:.0%}",
-             "    years: " + " ".join(f"{y} {r:+.1%}" for y, r in f["calendar_year_returns"].items())]
+             "    years: " + " ".join(f"{y} {r:+.1%}" for y, r in f["calendar_year_returns"].items()),
+             f"    churn: {f['n_fills']} fills, traded notional ${f['traded_notional']:,.0f}, "
+             f"fees ${f['total_commission']:,.0f}, funding ${f['total_funding']:+,.0f}"]
     for name, c in result["challenges"].items():
         lines.append(f"    {name:20s} pass {c['pass_rate']:4.0%} fail {c['fail_rate']:4.0%} undec "
                      f"{c['undecided_rate']:4.0%} median {c['median_days_to_pass']:4.0f}d "

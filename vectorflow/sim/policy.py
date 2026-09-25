@@ -32,6 +32,7 @@ from typing import Any, Dict, List, Optional, Sequence
 
 import numpy as np
 import pandas as pd
+import vectorbt as vbt  # noqa: F401  (registers the .vbt pandas accessor used by return_stats)
 from numba import njit
 
 from vectorflow.core.cppi import (
@@ -43,7 +44,6 @@ from vectorflow.core.cppi import (
 )
 from vectorflow.sim.market import InstrumentSpec
 from vectorflow.sim.spec import RunSpec
-from vectorflow.utils.stats import annualized_sharpe, annualized_sortino, max_drawdown
 
 _NS_PER_HOUR = 3_600_000_000_000
 _NS_PER_DAY = 24 * _NS_PER_HOUR
@@ -433,16 +433,12 @@ class ExecutionPolicy:
         rec = self.records_frame()
         traded = rec[rec.index >= (self.spec.trade_start or rec.index[0])]
         daily = daily_equity(traded["equity"], self.spec.prop.daily_reset_hour if self.spec.prop else 0)
-        rets = daily.pct_change().dropna()
         fstate, istate = self.fstate, self.istate
         out: Dict[str, Any] = {
             "initial_cash": self.initial,
             "final_equity": float(traded["equity"].iloc[-1]),
             "total_return": float(traded["equity"].iloc[-1] / self.initial - 1.0),
-            "sharpe": annualized_sharpe(rets.to_numpy()) if len(rets) else 0.0,
-            "sortino": annualized_sortino(rets.to_numpy()) if len(rets) else 0.0,
-            "max_drawdown_daily": max_drawdown(daily.to_numpy()) if len(daily) else 0.0,
-            "max_drawdown_bar": max_drawdown(traded["equity"].to_numpy()),
+            **return_stats(daily, traded["equity"], pd.Timedelta(self.spec.execution.exec_timeframe)),
             "worst_day_close": float(fstate[S_WORST_DAY_CLOSE]),
             "worst_day_intrabar": float(fstate[S_WORST_DAY_INTRABAR]),
             "min_equity_close": float(fstate[S_MIN_EQ_CLOSE]),
@@ -468,6 +464,25 @@ class ExecutionPolicy:
         return out
 
 
+def return_stats(daily: pd.Series, bar_equity: pd.Series, bar: pd.Timedelta) -> Dict[str, float]:
+    """Return-based metrics from vectorbt's returns accessor (365-day year; crypto trades daily)."""
+    rets = daily.pct_change().dropna()
+    if len(rets) < 2:
+        return {k: float("nan") for k in ("annual_return", "annual_vol", "sharpe", "sortino", "calmar",
+                                          "max_drawdown_daily", "max_drawdown_bar")}
+    acc = rets.vbt.returns(freq="1D", year_freq="365 days")
+    bar_rets = bar_equity.pct_change().dropna().vbt.returns(freq=bar, year_freq="365 days")
+    return {
+        "annual_return": float(acc.annualized()),
+        "annual_vol": float(acc.annualized_volatility()),
+        "sharpe": float(acc.sharpe_ratio()),
+        "sortino": float(acc.sortino_ratio()),
+        "calmar": float(acc.calmar_ratio()),
+        "max_drawdown_daily": float(-acc.max_drawdown()),
+        "max_drawdown_bar": float(-bar_rets.max_drawdown()),
+    }
+
+
 def daily_equity(equity: pd.Series, reset_hour: int = 0) -> pd.Series:
     """Equity sampled at each daily boundary (bar closes at `reset_hour`:00 UTC)."""
     at_boundary = equity[(equity.index.hour == reset_hour) & (equity.index.minute == 0)]
@@ -476,4 +491,4 @@ def daily_equity(equity: pd.Series, reset_hour: int = 0) -> pd.Series:
     return at_boundary
 
 
-__all__ = ["AccountView", "ExecutionPolicy", "Order", "daily_equity", "day_keys", "policy_step"]
+__all__ = ["AccountView", "ExecutionPolicy", "Order", "daily_equity", "day_keys", "policy_step", "return_stats"]
