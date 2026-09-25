@@ -66,6 +66,30 @@ def test_engines_reconcile_with_prop_branches_exercised() -> None:
     assert report["verdict"] == "PASS", report
 
 
+def test_engines_reconcile_on_point_in_time_universe() -> None:
+    """Listed alignment: WIF lists mid-window; both engines must trade it only once listed."""
+    pytest.importorskip("nautilus_trader")
+    from hyperbot.backtest.target_weight_harness import run_nautilus
+    from hyperbot.validation.parity import compare_engines
+
+    spec = RunSpec.model_validate({
+        "name": "listed_parity", "strategy": "funding_carry", "params": {"n_per_side": 2},
+        "universe": ["BTCUSDT", "ETHUSDT", "SOLUSDT", "ORDIUSDT", "WIFUSDT", "TIAUSDT"], "alignment": "listed",
+        "start": "2024-01-01", "end": "2024-04-30", "warmup_days": 60,
+        "sizing": {"mode": "fixed", "gross_scale": 1.0}, "deadband": {"mode": "l1", "threshold": 0.02},
+    })
+    market = load_market(spec)
+    wif = market.symbols.index("WIFUSDT")
+    assert not market.tradable[0, wif] and market.tradable[-1, wif]
+    weights = compute_signal(spec.strategy, market.frames(), spec.params, "1D")
+    research = run_simulation(spec, market, weights)
+    listing = market.close_time[np.argmax(market.tradable[:, wif])]
+    assert (research.fills.loc[research.fills.symbol == "WIFUSDT", "ts"] >= listing).all()
+    for mode in ("precomputed", "online"):
+        report = compare_engines(research, run_nautilus(spec, market, weights, signal_mode=mode), spec.initial_cash)
+        assert report["verdict"] == "PASS", (mode, report)
+
+
 def test_netting_ledger_reduce_and_flip() -> None:
     qty, avg = np.zeros(1), np.zeros(1)
     balance, _ = ledger_fill(0, 2.0, 100.0, 0.001, qty, avg, 1000.0, 1_000.0)    # open long 2 @ 100, fee 0.2

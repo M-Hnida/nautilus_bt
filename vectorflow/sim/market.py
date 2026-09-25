@@ -16,6 +16,14 @@ Everything an engine could otherwise derive differently is fixed here, once:
   bar ending at S. Longs pay a positive rate.
 * **Lot constraints.** Per-symbol qty step / min qty / min notional from a venue spec file;
   missing symbols get a derived step and are flagged ``spec_source="derived"``.
+* **Point-in-time universes** (``alignment="listed"``). The index is the union of every
+  symbol's bars; a symbol is tradable from its first to its last bar (gaps inside that span
+  become flat bars at the previous close, zero volume); outside it prices are NaN for signals
+  and the engines see it as untradable. A symbol whose data ends before the panel does is
+  treated as delisted: ``force_exit`` marks its last bar so both engines close it there.
+* **Exact funding.** Files carrying ``funding_settle`` (the rate settled at that hour) are
+  settled from it directly -- correct for 4h and 8h intervals; older files use the 8h-block
+  convention above.
 """
 
 from __future__ import annotations
@@ -37,6 +45,7 @@ from vectorflow.validation.funding_ledger import FUNDING_BLOCK
 # Nautilus fixed-point limits (standard-precision build): 9 decimals, u64 raw quantity.
 MAX_PRECISION: int = 9
 QUANTITY_MAX: float = 18_446_744_073.0
+DELISTING_GAP = pd.Timedelta(days=1)
 
 
 @dataclass(frozen=True)
@@ -66,6 +75,10 @@ class MarketData:
     funding_settle: np.ndarray       # rate settled at close_time[t] (0 elsewhere)
     instruments: Dict[str, InstrumentSpec]
     exec_timeframe: pd.Timedelta
+    tradable: np.ndarray             # bool (T, N): symbol listed at this bar
+    force_exit: np.ndarray           # bool (T, N): last bar before a delisting
+    quote_volume: Optional[np.ndarray] = None          # signal input when the source has it
+    funding_settle_src: Optional[np.ndarray] = None    # settle rate stamped at the hour's OPEN (signal input)
     meta: Dict[str, object] = field(default_factory=dict)
 
     @property
@@ -87,28 +100,41 @@ class MarketData:
             funding_settle=self.funding_settle[start:],
             instruments=self.instruments,
             exec_timeframe=self.exec_timeframe,
+            tradable=self.tradable[start:],
+            force_exit=self.force_exit[start:],
+            quote_volume=None if self.quote_volume is None else self.quote_volume[start:],
+            funding_settle_src=None if self.funding_settle_src is None else self.funding_settle_src[start:],
             meta=self.meta,
         )
+
+    def engine_prices(self, t: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """(close, low, high) at bar t with untradable symbols at 0 (they hold no position)."""
+        mask = self.tradable[t]
+        return (np.where(mask, self.close[t], 0.0), np.where(mask, self.low[t], 0.0),
+                np.where(mask, self.high[t], 0.0))
 
     def frames(self, upto: Optional[int] = None) -> Dict[str, pd.DataFrame]:
         """Per-symbol OHLCV+funding frames indexed by OPEN time (the signal functions'
         input convention), optionally truncated to the first `upto` bars."""
         stop = self.n_bars if upto is None else int(upto)
         idx = self.open_time[:stop]
-        return {
-            sym: pd.DataFrame(
-                {
-                    "open": self.open[:stop, j],
-                    "high": self.high[:stop, j],
-                    "low": self.low[:stop, j],
-                    "close": self.close[:stop, j],
-                    "volume": self.volume[:stop, j],
-                    "funding": self.funding_raw[:stop, j],
-                },
-                index=idx,
-            )
-            for j, sym in enumerate(self.symbols)
-        }
+        frames = {}
+        for j, sym in enumerate(self.symbols):
+            listed = self.tradable[:stop, j]
+            columns = {
+                "open": self.open[:stop, j],
+                "high": self.high[:stop, j],
+                "low": self.low[:stop, j],
+                "close": self.close[:stop, j],
+                "volume": np.where(listed, self.volume[:stop, j], np.nan),
+                "funding": np.where(listed, self.funding_raw[:stop, j], np.nan),
+            }
+            if self.funding_settle_src is not None:
+                columns["funding_settle"] = np.where(listed, self.funding_settle_src[:stop, j], np.nan)
+            if self.quote_volume is not None:
+                columns["quote_volume"] = self.quote_volume[:stop, j]
+            frames[sym] = pd.DataFrame(columns, index=idx)
+        return frames
 
 
 def quantize(values: np.ndarray, precision: int) -> np.ndarray:
@@ -146,8 +172,9 @@ def load_venue_specs(relative_path: Optional[str]) -> Dict[str, Dict[str, float]
     return dict(raw.get("symbols", {}))
 
 
-def _read_symbol(symbol: str) -> pd.DataFrame:
-    path = get_data_path(FUNDING_CSV_TEMPLATE.format(symbol=symbol))
+def _read_symbol(symbol: str, data_source: Optional[str] = None) -> pd.DataFrame:
+    name = FUNDING_CSV_TEMPLATE.format(symbol=symbol)
+    path = get_data_path(f"{data_source}/{name}" if data_source else name)
     if not path.is_file():
         raise FileNotFoundError(f"Missing data file for {symbol}: {path}")
     df = pd.read_csv(path, index_col=0, parse_dates=True)
@@ -158,7 +185,9 @@ def _read_symbol(symbol: str) -> pd.DataFrame:
     df = df[~df.index.duplicated(keep="first")].sort_index()
     if "funding" not in df:
         df["funding"] = 0.0
-    return df[["open", "high", "low", "close", "volume", "funding"]]
+    keep = ["open", "high", "low", "close", "volume", "funding"]
+    keep += [c for c in ("funding_settle", "quote_volume") if c in df]
+    return df[keep]
 
 
 def _resample_exec(df: pd.DataFrame, rule: pd.Timedelta, native: pd.Timedelta) -> pd.DataFrame:
@@ -166,9 +195,9 @@ def _resample_exec(df: pd.DataFrame, rule: pd.Timedelta, native: pd.Timedelta) -
         return df
     if rule < native or rule % native != pd.Timedelta(0):
         raise ValueError(f"exec_timeframe {rule} must be a multiple of the data resolution {native}")
-    return df.resample(rule).agg(
-        {"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum", "funding": "last"}
-    ).dropna(subset=["close"])
+    agg = {"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum", "funding": "last"}
+    agg.update({c: "sum" for c in ("funding_settle", "quote_volume") if c in df})
+    return df.resample(rule).agg(agg).dropna(subset=["close"])
 
 
 def _settlement_rates(raw_funding: pd.Series, close_time: pd.DatetimeIndex) -> np.ndarray:
@@ -184,56 +213,101 @@ def _settlement_rates(raw_funding: pd.Series, close_time: pd.DatetimeIndex) -> n
     return out
 
 
+def _listed_panel(frames: Dict[str, pd.DataFrame], exec_tf: pd.Timedelta) -> tuple[pd.DatetimeIndex, Dict[str, pd.DataFrame]]:
+    """Union grid; each symbol forward-filled (flat bars) inside its own first..last bar."""
+    first = min(f.index[0] for f in frames.values())
+    last = max(f.index[-1] for f in frames.values())
+    grid = pd.date_range(first, last, freq=exec_tf)
+    out = {}
+    for sym, f in frames.items():
+        g = f.reindex(grid)
+        inside = (grid >= f.index[0]) & (grid <= f.index[-1])
+        gap = inside & g["close"].isna().to_numpy()
+        prev_close = g["close"].ffill()
+        for col in ("open", "high", "low", "close"):
+            g.loc[gap, col] = prev_close[gap]
+        for col in [c for c in ("volume", "funding_settle", "quote_volume") if c in g]:
+            g.loc[gap, col] = 0.0
+        g.loc[gap, "funding"] = g["funding"].ffill()[gap]
+        out[sym] = g
+    return grid, out
+
+
 def load_market(spec: RunSpec) -> MarketData:
     """Build the canonical execution panel for a run."""
     exec_tf = pd.Timedelta(spec.execution.exec_timeframe)
-    frames = {sym: _read_symbol(sym) for sym in spec.universe}
+    source = {sym: _read_symbol(sym, spec.data_source) for sym in spec.universe}
 
     native = min(
-        pd.Series(f.index).diff().dropna().mode().iloc[0] for f in frames.values()
+        pd.Series(f.index).diff().dropna().mode().iloc[0] for f in source.values()
     )
-    frames = {sym: _resample_exec(f, exec_tf, native) for sym, f in frames.items()}
+    frames = {sym: _resample_exec(f, exec_tf, native) for sym, f in source.items()}
 
-    common = None
-    for f in frames.values():
-        common = f.index if common is None else common.intersection(f.index)
-    if common is None or common.empty:
-        raise ValueError("Universe has no common timestamps")
+    if spec.alignment == "listed":
+        index, frames = _listed_panel(frames, exec_tf)
+    else:
+        index = None
+        for f in frames.values():
+            index = f.index if index is None else index.intersection(f.index)
+        if index is None or index.empty:
+            raise ValueError("Universe has no common timestamps")
     if spec.data_start is not None:
-        common = common[common >= spec.data_start]
+        index = index[index >= spec.data_start]
     if spec.data_end is not None:
-        common = common[common <= spec.data_end]
-    if len(common) < 2:
+        index = index[index <= spec.data_end]
+    if len(index) < 2:
         raise ValueError("Not enough bars in the requested window")
 
-    open_time = pd.DatetimeIndex(common)
+    open_time = pd.DatetimeIndex(index)
     close_time = open_time + exec_tf
     venue_specs = load_venue_specs(spec.execution.venue_specs_file)
+    has_settle = all("funding_settle" in f for f in frames.values())
+    has_qv = all("quote_volume" in f for f in frames.values())
 
-    cols: Dict[str, List[np.ndarray]] = {k: [] for k in ("open", "high", "low", "close", "volume", "funding_raw", "funding_settle")}
+    cols: Dict[str, List[np.ndarray]] = {k: [] for k in (
+        "open", "high", "low", "close", "volume", "funding_raw", "funding_settle", "tradable", "force_exit",
+        "quote_volume", "funding_settle_src")}
     instruments: Dict[str, InstrumentSpec] = {}
     for sym in spec.universe:
-        f = frames[sym].loc[open_time]
+        f = frames[sym].reindex(open_time)
+        listed = f["close"].notna().to_numpy()
         p_px = infer_precision(f[["open", "high", "low", "close"]].to_numpy().ravel())
         o, h, lo, c = (quantize(f[k].to_numpy(), p_px) for k in ("open", "high", "low", "close"))
-        h = np.maximum(h, np.maximum(o, c))
-        lo = np.minimum(lo, np.minimum(o, c))
-        vol_raw = np.maximum(f["volume"].to_numpy(dtype=np.float64), 0.0)
-        if np.nanmax(vol_raw) >= QUANTITY_MAX:
+        h = np.where(listed, np.fmax(h, np.fmax(o, c)), np.nan)
+        lo = np.where(listed, np.fmin(lo, np.fmin(o, c)), np.nan)
+        vol_raw = np.maximum(np.nan_to_num(f["volume"].to_numpy(dtype=np.float64)), 0.0)
+        if np.nanmax(vol_raw, initial=0.0) >= QUANTITY_MAX:
             raise ValueError(f"{sym} volume exceeds the Nautilus Quantity range")
 
         cols["open"].append(o)
         cols["high"].append(h)
         cols["low"].append(lo)
         cols["close"].append(c)
+        cols["tradable"].append(listed)
+        # Delisting: the symbol's data ends well before the panel's last bar (files downloaded a
+        # few hours apart must not read as delistings).
+        exit_mask = np.zeros(len(open_time), dtype=bool)
+        if listed.any() and source[sym].index[-1] < index[-1] - DELISTING_GAP:
+            exit_mask[np.flatnonzero(listed)[-1]] = True
+        cols["force_exit"].append(exit_mask)
         cols["funding_raw"].append(f["funding"].fillna(0.0).to_numpy(dtype=np.float64))
-        # Settlement uses the full-resolution source column so exec resampling cannot
-        # change the carry.
-        raw_f = _read_symbol(sym)["funding"] if exec_tf != native else frames[sym]["funding"]
-        raw_f = raw_f[(raw_f.index >= open_time[0]) & (raw_f.index < close_time[-1])]
-        settle = _settlement_rates(raw_f, close_time)
-        # A block that starts before the first bar closes cannot be settled on a position.
-        cols["funding_settle"].append(settle)
+        if has_settle:
+            src = f["funding_settle"].fillna(0.0).to_numpy(dtype=np.float64)
+            cols["funding_settle_src"].append(src)
+            # A rate settled at S (stamped on the hour opening at S) is paid at the bar closing at S.
+            settle = np.zeros(len(open_time))
+            pos = close_time.searchsorted(open_time[src != 0.0], side="left")
+            valid = pos < len(close_time)
+            np.add.at(settle, pos[valid], src[src != 0.0][valid])
+        else:
+            # Settlement uses the full-resolution source column so exec resampling cannot
+            # change the carry.
+            raw_f = source[sym]["funding"] if exec_tf != native else frames[sym]["funding"]
+            raw_f = raw_f[(raw_f.index >= open_time[0]) & (raw_f.index < close_time[-1])].dropna()
+            settle = _settlement_rates(raw_f, close_time)
+        cols["funding_settle"].append(np.where(listed, settle, 0.0))
+        if has_qv:
+            cols["quote_volume"].append(f["quote_volume"].to_numpy(dtype=np.float64))
 
         vs = venue_specs.get(sym)
         if vs:
@@ -263,7 +337,7 @@ def load_market(spec: RunSpec) -> MarketData:
         # Nautilus requires bar volume precision == instrument size precision.
         cols["volume"].append(quantize(vol_raw, instruments[sym].size_precision))
 
-    stack = {k: np.column_stack(v) for k, v in cols.items()}
+    stack = {k: np.column_stack(v) for k, v in cols.items() if v}
     if not spec.execution.use_funding:
         stack["funding_settle"] = np.zeros_like(stack["funding_settle"])
     return MarketData(
@@ -279,7 +353,11 @@ def load_market(spec: RunSpec) -> MarketData:
         funding_settle=stack["funding_settle"],
         instruments=instruments,
         exec_timeframe=exec_tf,
-        meta={"native_resolution": str(native)},
+        tradable=stack["tradable"].astype(bool),
+        force_exit=stack["force_exit"].astype(bool),
+        quote_volume=stack.get("quote_volume"),
+        funding_settle_src=stack.get("funding_settle_src"),
+        meta={"native_resolution": str(native), "alignment": spec.alignment},
     )
 
 

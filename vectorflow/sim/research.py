@@ -19,7 +19,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import subprocess
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -116,33 +116,46 @@ def evaluate_candidate(
     every_days: int = 14,
     marking: str = "intrabar_worst",
     record: bool = True,
+    window: Optional[Tuple[str, str]] = None,
+    open_holdout: bool = False,
 ) -> Dict[str, Any]:
-    """Full-period metrics + rolling challenges for one candidate on the research window.
+    """Full-period metrics + rolling challenges for one candidate.
 
-    `spec.sizing.floor_pct` is replaced by each rule set's max loss so CPPI sizes against the
-    floor being evaluated. The result is appended to the research ledger unless `record=False`.
+    `window` = (first tradable day, last bar) defaults to the research window. A window reaching
+    past `RESEARCH_END` reads the holdout and is refused unless `open_holdout=True`, which the
+    ledger records. `spec.sizing.floor_pct` is replaced by each rule set's max loss so CPPI sizes
+    against the floor being evaluated. The result is appended to the research ledger unless
+    `record=False`.
     """
-    spec = spec.with_overrides(start=RESEARCH_START, end=RESEARCH_END)
+    start, end = window or (RESEARCH_START, RESEARCH_END)
+    if pd.Timestamp(end) > pd.Timestamp(RESEARCH_END) and not open_holdout:
+        raise ValueError(f"window end {end} reads the holdout (from {HOLDOUT_START}); pass open_holdout=True")
+    spec = spec.with_overrides(start=start, end=end)
     market = load_market(spec)
     weights = compute_signal(spec.strategy, market.frames(), spec.params, spec.execution.signal_timeframe)
     run = run_simulation(spec, market, weights)
     full = run.summary
-    daily_returns = daily_equity(run.records["equity"]).pct_change().dropna().to_numpy()
-    full["sharpe_se"] = sharpe_standard_error(daily_returns) if len(daily_returns) > 2 else float("nan")
+    daily = daily_equity(run.records["equity"])
+    daily = daily[daily.index >= spec.trade_start]
+    daily_returns = daily.pct_change().dropna()
+    full["sharpe_se"] = sharpe_standard_error(daily_returns.to_numpy()) if len(daily_returns) > 2 else float("nan")
+    full.update(_profit_ratios(full, daily, spec.initial_cash))
     result: Dict[str, Any] = {
         "label": label,
         "hypothesis": hypothesis,
         "strategy": spec.strategy,
-        "window": [RESEARCH_START, RESEARCH_END],
+        "window": [start, end],
+        "holdout_opened": bool(open_holdout),
         "marking": marking,
         "every_days": every_days,
         "spec": spec.model_dump(mode="json"),
         "full_period": {k: full[k] for k in (
-            "total_return", "sharpe", "sharpe_se", "sortino", "max_drawdown_daily", "worst_day_close",
-            "worst_day_intrabar", "mean_gross_exposure", "n_fills", "total_commission", "total_funding")},
+            "total_return", "annual_return", "sharpe", "sharpe_se", "sortino", "max_drawdown_daily", "calmar",
+            "worst_day_close", "worst_day_intrabar", "mean_gross_exposure", "return_per_gross", "n_fills",
+            "total_commission", "total_funding", "fee_share_of_gross_pnl", "calendar_year_returns")},
         "challenges": {},
     }
-    for name in rule_sets or list(RULE_SETS):
+    for name in (list(RULE_SETS) if rule_sets is None else rule_sets):
         rules = {**RULE_SETS[name], "barrier_marking": marking}
         challenge_spec = spec.with_overrides(
             prop=rules, sizing={**spec.sizing.model_dump(), "floor_pct": rules["max_loss_pct"]}
@@ -154,6 +167,25 @@ def evaluate_candidate(
     return result
 
 
+def _profit_ratios(full: Dict[str, Any], daily: pd.Series, initial_cash: float) -> Dict[str, Any]:
+    """Capital efficiency: what the edge earns per unit of capital, drawdown and cost."""
+    years = max((daily.index[-1] - daily.index[0]) / pd.Timedelta(days=365.25), 1e-9) if len(daily) > 1 else float("nan")
+    growth = float(daily.iloc[-1] / daily.iloc[0]) if len(daily) > 1 else 1.0
+    annual = growth ** (1.0 / years) - 1.0 if growth > 0 else -1.0
+    gross = full["mean_gross_exposure"]
+    dd = full["max_drawdown_daily"]
+    # Gross P&L before fees = equity change + fees (funding stays in: it is part of the edge).
+    pnl_before_fees = (full["final_equity"] - initial_cash) + full["total_commission"]
+    yearly = daily.groupby(daily.index.year).agg(["first", "last"])
+    return {
+        "annual_return": annual,
+        "return_per_gross": annual / gross if gross > 0 else float("nan"),
+        "calmar": annual / dd if dd > 0 else float("nan"),
+        "fee_share_of_gross_pnl": full["total_commission"] / pnl_before_fees if pnl_before_fees > 0 else float("nan"),
+        "calendar_year_returns": {int(y): float(r["last"] / r["first"] - 1.0) for y, r in yearly.iterrows()},
+    }
+
+
 def ablate(
     label: str,
     spec: RunSpec,
@@ -161,6 +193,7 @@ def ablate(
     rule_set: str = "funding_pips_phase1",
     every_days: int = 14,
     base: Optional[Dict[str, Any]] = None,
+    window: Optional[Tuple[str, str]] = None,
 ) -> Dict[str, Any]:
     """Drop-one ablation on the research window; every variant is a ledger trial.
 
@@ -174,14 +207,14 @@ def ablate(
       HARMFUL    removing it gains > 1 SE of Sharpe without raising the fail rate
       NEUTRAL    otherwise -- inside the noise, so prefer the simpler model (remove it)
     """
-    base = base or evaluate_candidate(f"{label}__base", "ablation base", spec, [rule_set], every_days)
+    base = base or evaluate_candidate(f"{label}__base", "ablation base", spec, [rule_set], every_days, window=window)
     b_full, b_ch = base["full_period"], base["challenges"][rule_set]
     se = b_full["sharpe_se"]
     rows = []
     for feature, overrides in variants.items():
         variant_spec = spec.with_overrides(params={**spec.params, **overrides})
         res = evaluate_candidate(f"{label}__without_{feature}", f"ablation: remove {feature}",
-                                 variant_spec, [rule_set], every_days)
+                                 variant_spec, [rule_set], every_days, window=window)
         v_full, v_ch = res["full_period"], res["challenges"][rule_set]
         d_sharpe = b_full["sharpe"] - v_full["sharpe"]           # > 0: the feature helps
         d_fail = v_ch["fail_rate"] - b_ch["fail_rate"]           # > 0: removing it adds failures
@@ -228,9 +261,12 @@ def ledger_trial_count() -> int:
 
 def format_result(result: Dict[str, Any]) -> str:
     f = result["full_period"]
-    lines = [f"{result['label']}: return {f['total_return']:+.1%} sharpe {f['sharpe']:.2f} "
-             f"maxDD {f['max_drawdown_daily']:.1%} worst day {f['worst_day_close']:+.2%} / intrabar "
-             f"{f['worst_day_intrabar']:+.2%} gross {f['mean_gross_exposure']:.2f}"]
+    lines = [f"{result['label']} [{result['window'][0]} -> {result['window'][1]}]: return {f['total_return']:+.1%} "
+             f"(annual {f['annual_return']:+.1%}, per unit gross {f['return_per_gross']:+.1%}) sharpe {f['sharpe']:.2f} "
+             f"(SE {f['sharpe_se']:.2f}) maxDD {f['max_drawdown_daily']:.1%} calmar {f['calmar']:.2f} "
+             f"worst day {f['worst_day_close']:+.2%} / intrabar {f['worst_day_intrabar']:+.2%} "
+             f"gross {f['mean_gross_exposure']:.2f} fee share {f['fee_share_of_gross_pnl']:.0%}",
+             "    years: " + " ".join(f"{y} {r:+.1%}" for y, r in f["calendar_year_returns"].items())]
     for name, c in result["challenges"].items():
         lines.append(f"    {name:20s} pass {c['pass_rate']:4.0%} fail {c['fail_rate']:4.0%} undec "
                      f"{c['undecided_rate']:4.0%} median {c['median_days_to_pass']:4.0f}d "

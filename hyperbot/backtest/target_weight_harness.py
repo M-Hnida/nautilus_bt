@@ -51,7 +51,8 @@ class FundingSettlementModule(SimulationModule):
         self.instrument_ids = instrument_ids
         settle_rows = np.flatnonzero(np.any(market.funding_settle != 0.0, axis=1))
         self.schedule = {
-            int(market.close_time[t].value): (market.funding_settle[t], market.close[t]) for t in settle_rows
+            int(market.close_time[t].value): (market.funding_settle[t], market.engine_prices(t)[0])
+            for t in settle_rows
         }
         self.applied: set = set()
         self.ts: List[pd.Timestamp] = []
@@ -160,6 +161,7 @@ def run_nautilus(
                     int(ts_ns[t]),
                 )
                 for t in range(market.n_bars)
+                if market.tradable[t, j]
             ]
         )
 
@@ -168,10 +170,20 @@ def run_nautilus(
         precomputed = weights if weights is not None else compute_signal(
             spec.strategy, market.frames(), spec.params, execution.signal_timeframe
         )
-    funding_feed = {
-        s: pd.Series(market.funding_raw[:, j], index=market.open_time) for j, s in enumerate(market.symbols)
-    }
-    strategy = TargetWeightStrategy(spec, market.instruments, instrument_ids, bar_types, funding_feed, precomputed)
+    signal_feeds = {}
+    for j, s in enumerate(market.symbols):
+        listed = market.tradable[:, j]
+        feeds = {"funding": pd.Series(np.where(listed, market.funding_raw[:, j], np.nan), index=market.open_time)}
+        if market.funding_settle_src is not None:
+            feeds["funding_settle"] = pd.Series(np.where(listed, market.funding_settle_src[:, j], np.nan),
+                                                index=market.open_time)
+        if market.quote_volume is not None:
+            feeds["quote_volume"] = pd.Series(market.quote_volume[:, j], index=market.open_time)
+        signal_feeds[s] = feeds
+    strategy = TargetWeightStrategy(
+        spec, market.instruments, instrument_ids, bar_types, signal_feeds,
+        market.close_time, market.tradable, market.force_exit, precomputed,
+    )
     engine.add_strategy(strategy)
     engine.run()
 

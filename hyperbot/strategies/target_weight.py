@@ -39,7 +39,10 @@ class TargetWeightStrategy(Strategy):
         instruments: Dict[str, InstrumentSpec],
         instrument_ids: Dict[str, InstrumentId],
         bar_types: Dict[str, BarType],
-        funding_feed: Dict[str, pd.Series],
+        signal_feeds: Dict[str, Dict[str, pd.Series]],
+        close_time: pd.DatetimeIndex,
+        tradable: np.ndarray,
+        force_exit: np.ndarray,
         precomputed: Optional[pd.DataFrame] = None,
     ) -> None:
         super().__init__(StrategyConfig(strategy_id=f"TW-{spec.name[:24]}", order_id_tag="001"))
@@ -52,13 +55,18 @@ class TargetWeightStrategy(Strategy):
         self.size_precision = {s: instruments[s].size_precision for s in self.symbols}
         self.policy = ExecutionPolicy(spec, self.symbols, instruments)
         self.precomputed = precomputed
-        # External funding feed (the live node reads it from the exchange); signal input only.
-        self.funding_feed = funding_feed
+        # External per-symbol inputs a live node reads from the exchange (funding, settlements,
+        # quote volume), indexed by bar open time; signal inputs only.
+        self.signal_feeds = signal_feeds
+        # Listing schedule: which symbols print a bar at each timestamp, and delisting exits.
+        self.row_of = {int(ts): i for i, ts in enumerate(close_time.asi8)}
+        self.tradable = tradable
+        self.force_exit = force_exit
         self.signal_tf_ns = pd.Timedelta(spec.execution.signal_timeframe).value
         self.exec_tf = pd.Timedelta(spec.execution.exec_timeframe)
 
         self._buffers: Dict[str, Dict[str, List[float]]] = {
-            s: {k: [] for k in ("open", "high", "low", "close", "volume")} for s in self.symbols
+            s: {k: [] for k in ("ts", "open", "high", "low", "close", "volume")} for s in self.symbols
         }
         self._close_times: List[int] = []
         self._pending_ts: Optional[int] = None
@@ -78,18 +86,20 @@ class TargetWeightStrategy(Strategy):
             raise RuntimeError(f"Bar for {symbol} at {ts} arrived before timestamp {self._pending_ts} completed")
         self._pending_ts = ts
         buf = self._buffers[symbol]
+        buf["ts"].append(ts)
         buf["open"].append(bar.open.as_double())
         buf["high"].append(bar.high.as_double())
         buf["low"].append(bar.low.as_double())
         buf["close"].append(bar.close.as_double())
         buf["volume"].append(bar.volume.as_double())
         self._arrived.add(symbol)
-        if len(self._arrived) == len(self.symbols):
+        row = self.row_of[ts]
+        if len(self._arrived) == int(self.tradable[row].sum()):
             self._arrived = set()
             self._pending_ts = None
             self._close_times.append(ts)
             self._bar_index += 1
-            self._on_timestamp(pd.Timestamp(ts, tz="UTC"))
+            self._on_timestamp(pd.Timestamp(ts, tz="UTC"), row)
 
     def _decision(self, ts: pd.Timestamp) -> Optional[np.ndarray]:
         if ts.value % self.signal_tf_ns != 0:
@@ -109,8 +119,13 @@ class TargetWeightStrategy(Strategy):
         open_time = pd.DatetimeIndex(self._close_times, tz="UTC") - self.exec_tf
         frames = {}
         for s in self.symbols:
-            frame = pd.DataFrame(self._buffers[s], index=open_time)
-            frame["funding"] = self.funding_feed[s].reindex(open_time).fillna(0.0).to_numpy()
+            buf = self._buffers[s]
+            own = pd.DatetimeIndex(buf["ts"], tz="UTC") - self.exec_tf
+            frame = pd.DataFrame({k: buf[k] for k in ("open", "high", "low", "close", "volume")}, index=own,
+                                 dtype=np.float64)
+            frame = frame.reindex(open_time)
+            for name, feed in self.signal_feeds[s].items():
+                frame[name] = feed.reindex(open_time).to_numpy()
             frames[s] = frame
         return frames
 
@@ -126,11 +141,14 @@ class TargetWeightStrategy(Strategy):
                 avg[j] = positions[0].avg_px_open
         return AccountView(balance, qty, avg)
 
-    def _on_timestamp(self, ts: pd.Timestamp) -> None:
-        close = np.array([self._buffers[s]["close"][-1] for s in self.symbols])
-        low = np.array([self._buffers[s]["low"][-1] for s in self.symbols])
-        high = np.array([self._buffers[s]["high"][-1] for s in self.symbols])
-        orders = self.policy.on_bar(self._bar_index, ts, close, low, high, self._account_view(), self._decision(ts))
+    def _on_timestamp(self, ts: pd.Timestamp, row: int) -> None:
+        tradable = self.tradable[row]
+        last = {k: np.array([self._buffers[s][k][-1] if tradable[j] else 0.0 for j, s in enumerate(self.symbols)])
+                for k in ("close", "low", "high")}
+        orders = self.policy.on_bar(
+            self._bar_index, ts, last["close"], last["low"], last["high"], self._account_view(),
+            self._decision(ts), tradable=tradable, force_exit=self.force_exit[row],
+        )
         for order in orders:
             symbol = self.symbols[order.index]
             market_order = self.order_factory.market(

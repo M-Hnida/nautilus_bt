@@ -129,6 +129,12 @@ class RunSpec(BaseModel):
     # History loaded before `start` so indicators are warm. The signal is computed on the
     # same loaded window by both engines.
     warmup_days: int = Field(default=180, ge=0)
+    # Sub-folder of data/ holding the `{SYMBOL}_1h_futures_with_funding.csv` files (None = data/).
+    data_source: Optional[str] = None
+    # "intersection": trade only bars where every symbol exists (fixed universe).
+    # "listed": point-in-time universe -- each symbol is tradable between its first and last bar,
+    # forced out on its last bar when its data ends early (delisting). Signals must tolerate NaN.
+    alignment: Literal["intersection", "listed"] = "intersection"
     execution: ExecutionSpec = Field(default_factory=ExecutionSpec)
     sizing: SizingSpec = Field(default_factory=SizingSpec)
     deadband: DeadbandSpec = Field(default_factory=DeadbandSpec)

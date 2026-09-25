@@ -30,6 +30,7 @@ FUNDING_CSV_TEMPLATE = "{symbol}_1h_futures_with_funding.csv"
 def resample_panels(
     data: Union[pd.DataFrame, Dict[str, pd.DataFrame]],
     timeframe: str = "1D",
+    align: str = "intersection",
 ) -> Dict[str, pd.DataFrame]:
     """Resample a per-asset OHLCV+funding dataset to `timeframe`, aligned on one index.
 
@@ -48,10 +49,19 @@ def resample_panels(
     are aligned on the intersection of the closes (``dropna``), high/low are
     forward-filled and volume/funding zero-filled. A pre-aligned wide close panel has no
     OHLC or funding data available, so volume defaults to 1.0 and funding to 0.0.
+
+    ``align="listed"`` keeps every bar where at least one asset trades and leaves NaN where an
+    asset is not listed (point-in-time universes); the default intersection is unchanged.
+    When a frame carries ``funding_settle`` (the rate settled at that hour, 0 elsewhere) the
+    funding panel is its exact per-bar sum -- correct for 4h and 8h settlement intervals alike.
+    Frames carrying ``quote_volume`` also yield a ``quote_volume`` panel.
     """
+    if align not in ("intersection", "listed"):
+        raise ValueError(f"align must be 'intersection' or 'listed', got {align!r}")
     freq_rule = timeframe.upper() if timeframe.lower() == "1d" else timeframe.lower()
 
     if isinstance(data, dict):
+        quote_volumes_d: Dict[str, pd.Series] = {}
         opens_d: Dict[str, pd.Series] = {}
         closes_d: Dict[str, pd.Series] = {}
         highs_d: Dict[str, pd.Series] = {}
@@ -74,12 +84,32 @@ def resample_panels(
             volumes_d[asset_name] = (
                 frame["volume"].resample(freq_rule).sum() if "volume" in frame else pd.Series(1.0, index=close.index)
             )
-            fundings_d[asset_name] = (
-                aggregate_funding_rates(frame["funding"], freq_rule) if "funding" in frame else pd.Series(0.0, index=close.index)
-            )
+            if "funding_settle" in frame:
+                fundings_d[asset_name] = frame["funding_settle"].resample(freq_rule).sum(min_count=1)
+            elif "funding" in frame:
+                fundings_d[asset_name] = aggregate_funding_rates(frame["funding"], freq_rule)
+            else:
+                fundings_d[asset_name] = pd.Series(0.0, index=close.index)
+            if "quote_volume" in frame:
+                quote_volumes_d[asset_name] = frame["quote_volume"].resample(freq_rule).sum(min_count=1)
+
+        if align == "listed":
+            closes = pd.DataFrame(closes_d).dropna(how="all")
+            listed = closes.notna()
+            panels = {
+                "open": pd.DataFrame(opens_d).reindex(closes.index).where(listed),
+                "close": closes,
+                "high": pd.DataFrame(highs_d).reindex(closes.index).where(listed),
+                "low": pd.DataFrame(lows_d).reindex(closes.index).where(listed),
+                "volume": pd.DataFrame(volumes_d).reindex(closes.index).fillna(0.0).where(listed),
+                "funding": pd.DataFrame(fundings_d).reindex(closes.index).fillna(0.0).where(listed),
+            }
+            if quote_volumes_d:
+                panels["quote_volume"] = pd.DataFrame(quote_volumes_d).reindex(closes.index).where(listed)
+            return panels
 
         closes = pd.DataFrame(closes_d).dropna()
-        return {
+        panels = {
             "open": pd.DataFrame(opens_d).reindex(closes.index).ffill(),
             "close": closes,
             "high": pd.DataFrame(highs_d).reindex(closes.index).ffill(),
@@ -87,6 +117,9 @@ def resample_panels(
             "volume": pd.DataFrame(volumes_d).reindex(closes.index).fillna(0.0),
             "funding": pd.DataFrame(fundings_d).reindex(closes.index).fillna(0.0),
         }
+        if quote_volumes_d:
+            panels["quote_volume"] = pd.DataFrame(quote_volumes_d).reindex(closes.index).fillna(0.0)
+        return panels
 
     if isinstance(data, pd.DataFrame):
         if "close" in data.columns:

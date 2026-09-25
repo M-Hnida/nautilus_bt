@@ -18,7 +18,9 @@ Bar sequence inside `policy_step` (bar interval (ts - exec_tf, ts]):
   3. pre-emptive breaker at the close (flatten, halt until the next daily reset);
   4. daily reset if the bar starts a new day (new SOD reference, breaker re-armed);
   5. profit target (optionally flatten and stop);
-  6. queue a new decision for `bar + delay`; execute a due decision.
+  6. queue a new decision for `bar + delay`; execute a due decision;
+  7. close any position in a symbol on its last bar before delisting (`force_exit`).
+Untradable symbols (not listed at this bar) get a zero target and are never marked.
 """
 
 from __future__ import annotations
@@ -60,7 +62,7 @@ N_ISTATE = 13
 
 STATUS = {0: "active", 1: "passed", 2: "failed"}
 FAIL_REASON = {0: None, 1: "max_loss", 2: "daily_loss"}
-ORDER_REASON = {1: "rebalance", 2: "breaker", 3: "barrier", 4: "target"}
+ORDER_REASON = {1: "rebalance", 2: "breaker", 3: "barrier", 4: "target", 5: "delisting"}
 EV_START, EV_BREAKER, EV_FAILED, EV_PASSED = 1, 2, 4, 8
 
 
@@ -68,7 +70,7 @@ EV_START, EV_BREAKER, EV_FAILED, EV_PASSED = 1, 2, 4, 8
 class Order:
     index: int          # column in the market panel
     qty: float          # signed quantity delta (already on the lot grid)
-    reason: str         # "rebalance" | "breaker" | "barrier" | "target"
+    reason: str         # "rebalance" | "breaker" | "barrier" | "target" | "delisting"
 
 
 @dataclass(frozen=True)
@@ -110,7 +112,7 @@ def _gear(config: np.ndarray, equity: float) -> float:
 def _rebalance(
     config: np.ndarray, fstate: np.ndarray, weights: np.ndarray, equity: float, close: np.ndarray, qty: np.ndarray,
     qty_step: np.ndarray, size_scale: np.ndarray, min_qty: np.ndarray, min_notional: np.ndarray,
-    out_delta: np.ndarray,
+    tradable: np.ndarray, out_delta: np.ndarray,
 ) -> int:
     n = close.shape[0]
     gear = _gear(config, equity)
@@ -118,7 +120,7 @@ def _rebalance(
     w = np.empty(n)
     gross = 0.0
     for j in range(n):
-        w[j] = 0.0 if np.isnan(weights[j]) else weights[j] * gear
+        w[j] = 0.0 if (np.isnan(weights[j]) or not tradable[j]) else weights[j] * gear
         gross += abs(w[j])
     if gross > config[C_MAX_LEV]:
         for j in range(n):
@@ -130,10 +132,10 @@ def _rebalance(
     any_edge = False
     active = np.zeros(n, dtype=np.bool_)
     for j in range(n):
-        raw = w[j] * equity / close[j]
+        raw = w[j] * equity / close[j] if tradable[j] else 0.0
         steps = np.floor(abs(raw) / qty_step[j] + 1e-9)
         target[j] = np.rint(np.sign(raw) * steps * qty_step[j] * size_scale[j]) / size_scale[j]
-        drift = abs(target[j] * close[j] / safe_equity - qty[j] * close[j] / safe_equity)
+        drift = abs(target[j] * close[j] / safe_equity - qty[j] * close[j] / safe_equity) if tradable[j] else 0.0
         drift_sum += drift
         edge = (target[j] != 0.0 and qty[j] == 0.0) or (target[j] == 0.0 and qty[j] != 0.0)
         any_edge = any_edge or edge
@@ -145,7 +147,7 @@ def _rebalance(
 
     count = 0
     for j in range(n):
-        if not active[j]:
+        if not active[j] or not tradable[j]:
             continue
         delta = np.rint((target[j] - qty[j]) * size_scale[j]) / size_scale[j]
         if delta == 0.0:
@@ -165,7 +167,7 @@ def policy_step(
     decision: np.ndarray, has_decision: bool,
     config: np.ndarray, fstate: np.ndarray, istate: np.ndarray, pending: np.ndarray,
     qty_step: np.ndarray, size_scale: np.ndarray, min_qty: np.ndarray, min_notional: np.ndarray,
-    out_delta: np.ndarray,
+    tradable: np.ndarray, force_exit: np.ndarray, out_delta: np.ndarray,
 ):
     """One bar of the policy. Mutates fstate, istate, pending; writes orders to out_delta.
 
@@ -256,11 +258,18 @@ def policy_step(
         istate[I_STARTED] == 1 and istate[I_TERMINATED] == 0 and istate[I_HALTED] == 0 and not flattened
         and istate[I_HAS_PENDING] == 1 and bar >= istate[I_PENDING_DUE]
     ):
-        count = _rebalance(config, fstate, pending, equity, close, qty, qty_step, size_scale, min_qty, min_notional, out_delta)
+        count = _rebalance(config, fstate, pending, equity, close, qty, qty_step, size_scale, min_qty, min_notional,
+                           tradable, out_delta)
         istate[I_HAS_PENDING] = 0
         if count > 0:
             istate[I_REBALANCES] += 1
             reason = 1
+
+    for j in range(n):
+        if force_exit[j] and qty[j] != 0.0:
+            out_delta[j] = -qty[j]
+            if reason == 0:
+                reason = 5
 
     gross = 0.0
     for j in range(n):
@@ -355,7 +364,11 @@ class ExecutionPolicy:
         high: np.ndarray,
         account: AccountView,
         decision: Optional[np.ndarray] = None,
+        tradable: Optional[np.ndarray] = None,
+        force_exit: Optional[np.ndarray] = None,
     ) -> List[Order]:
+        tradable = np.ones(self.n, dtype=np.bool_) if tradable is None else np.asarray(tradable, dtype=np.bool_)
+        force_exit = np.zeros(self.n, dtype=np.bool_) if force_exit is None else np.asarray(force_exit, dtype=np.bool_)
         has_decision = decision is not None and not bool(np.all(np.isnan(decision)))
         dec = np.asarray(decision, dtype=np.float64) if has_decision else self.pending
         key = int(day_keys(pd.DatetimeIndex([ts]), self.spec)[0])
@@ -363,7 +376,7 @@ class ExecutionPolicy:
             bar_index, ts.value, key, close, low, high, float(account.balance),
             np.asarray(account.qty, dtype=np.float64), np.asarray(account.avg_px, dtype=np.float64),
             dec, has_decision, self.config, self.fstate, self.istate, self.pending,
-            self.qty_step, self.size_scale, self.min_qty, self.min_notional, self._out,
+            self.qty_step, self.size_scale, self.min_qty, self.min_notional, tradable, force_exit, self._out,
         )
         self._records.append(self._record(ts, equity, worst, account.balance, gross))
         self._log_events(ts, events, equity)

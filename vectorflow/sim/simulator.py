@@ -112,7 +112,7 @@ def ledger_fill(
 
 @njit(cache=True)
 def _simulate(
-    ts_ns, day_key, close, low, high, funding_settle, decisions, has_decision,
+    ts_ns, day_key, close, low, high, funding_settle, decisions, has_decision, tradable, force_exit,
     initial_cash, cost_rate, stop_when_terminated,
     config, fstate, istate, pending, qty_step, size_scale, min_qty, min_notional,
 ):
@@ -155,7 +155,8 @@ def _simulate(
 
         reason, events, equity, worst, gross = policy_step(
             t, ts_ns[t], day_key[t], close[t], low[t], high[t], balance, qty, avg_px,
-            decisions[t], has_decision[t], config, fstate, istate, pending, qty_step, size_scale, min_qty, min_notional, out_delta,
+            decisions[t], has_decision[t], config, fstate, istate, pending, qty_step, size_scale, min_qty, min_notional,
+            tradable[t], force_exit[t], out_delta,
         )
         rec[t, 0] = equity
         rec[t, 1] = worst
@@ -196,10 +197,16 @@ def run_simulation(
     has_decision = ~np.all(np.isnan(decisions), axis=1)
 
     policy = ExecutionPolicy(spec, market.symbols, market.instruments)
+    tradable = market.tradable
+    # Untradable symbols hold no position; zero prices keep the compiled arithmetic finite.
+    close = np.where(tradable, market.close, 0.0)
+    low = np.where(tradable, market.low, 0.0)
+    high = np.where(tradable, market.high, 0.0)
     (t_end, rec, rec_status, rec_events, fund, fund_flag,
      fill_bar, fill_sym, fill_qty, fill_px, fill_fee, fill_reason) = _simulate(
-        market.close_time.asi8, day_keys(market.close_time, spec), market.close, market.low, market.high,
-        market.funding_settle, decisions, has_decision, float(spec.initial_cash), spec.execution.cost_rate,
+        market.close_time.asi8, day_keys(market.close_time, spec), close, low, high,
+        market.funding_settle, decisions, has_decision, tradable, market.force_exit,
+        float(spec.initial_cash), spec.execution.cost_rate,
         stop_when_terminated, policy.config, policy.fstate, policy.istate, policy.pending,
         policy.qty_step, policy.size_scale, policy.min_qty, policy.min_notional,
     )
@@ -270,6 +277,7 @@ def run_vectorbt_screen(
         executed[:] = decisions
     if spec.trade_start is not None:
         executed[market.close_time < spec.trade_start] = np.nan
+    executed[~market.tradable & ~np.isnan(executed)] = 0.0
 
     if spec.sizing.mode == "fixed":
         gear = spec.sizing.gross_scale
@@ -279,7 +287,7 @@ def run_vectorbt_screen(
             params=dict(spec.sizing.cppi_params),
         )
     size = pd.DataFrame(executed * gear, index=market.close_time, columns=market.symbols)
-    closes = pd.DataFrame(market.close, index=market.close_time, columns=market.symbols)
+    closes = pd.DataFrame(market.close, index=market.close_time, columns=market.symbols).ffill().bfill()
     if spec.execution.use_funding:
         closes = funding_adjusted_closes(
             closes, pd.DataFrame(market.funding_settle, index=market.close_time, columns=market.symbols)

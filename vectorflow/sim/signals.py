@@ -28,8 +28,12 @@ SignalFunction = Callable[[Dict[str, pd.DataFrame], Dict[str, Any], str], pd.Dat
 
 
 def _panels(frames: Dict[str, pd.DataFrame], signal_timeframe: str) -> Dict[str, pd.DataFrame]:
-    """Signal-timeframe panels restricted to COMPLETE bars, labelled by open time."""
-    panels = resample_panels(frames, signal_timeframe)
+    """Signal-timeframe panels restricted to COMPLETE bars, labelled by open time.
+
+    Listing-aware: an asset is NaN where it is not listed (identical to the intersection on a
+    fixed universe, whose frames share one fully-populated index).
+    """
+    panels = resample_panels(frames, signal_timeframe, align="listed")
     tf = pd.Timedelta(signal_timeframe)
     exec_step = min(f.index.to_series().diff().min() for f in frames.values())
     last_open = max(f.index[-1] for f in frames.values())
@@ -125,23 +129,40 @@ def funding_carry_signal(
     tend to unwind; low/negative funding marks crowded shorts. Short the `n_per_side` highest
     trailing-funding perps, long the lowest. Being market-neutral, the book should carry far
     less crash-day (common-factor) risk than the long-only dispersion books.
+
+    Point-in-time: an asset is eligible only while listed and once its funding and vol windows
+    are full. `liquidity_top_n` (needs `quote_volume` in the frames) further restricts each
+    decision to the N most liquid assets by trailing 30-day quote volume.
     """
     panels = _panels(frames, signal_timeframe)
     closes, fundings = panels["close"], panels["funding"]
     bars_per_year = pd.Timedelta(days=365) / pd.Timedelta(signal_timeframe)
     k = int(params.get("n_per_side", 3))
     carry = fundings.rolling(int(params.get("funding_window", 7))).mean()
-    vol = closes.pct_change().rolling(int(params.get("vol_window", 30))).std() * np.sqrt(bars_per_year)
-    rank = carry.rank(axis=1, method="first")
-    n_valid = carry.notna().sum(axis=1)
+    vol = closes.pct_change(fill_method=None).rolling(int(params.get("vol_window", 30))).std() * np.sqrt(bars_per_year)
+    eligible = carry.notna() & vol.notna() & closes.notna()
+    top_n = params.get("liquidity_top_n")
+    if top_n is not None:
+        if "quote_volume" not in panels:
+            raise ValueError("liquidity_top_n needs quote_volume in the market data")
+        bars_per_day = pd.Timedelta(days=1) / pd.Timedelta(signal_timeframe)
+        window = int(round(30 * bars_per_day))
+        trailing = panels["quote_volume"].rolling(window, min_periods=max(1, window * 2 // 3)).sum()
+        eligible &= trailing.where(eligible).rank(axis=1, ascending=False).le(int(top_n))
+    ranked = carry.where(eligible)
+    rank = ranked.rank(axis=1, method="first")
+    n_valid = eligible.sum(axis=1)
     longs = rank.le(k)
-    shorts = rank.gt(n_valid.values[:, None] - k)
+    shorts = rank.gt(n_valid.values[:, None] - k) & eligible
+    # Inverse-vol weights within each leg (`inverse_vol: false` = equal weights, for ablation).
     inv_vol = (1.0 / vol).replace([np.inf, -np.inf], np.nan)
+    if not bool(params.get("inverse_vol", True)):
+        inv_vol = inv_vol.notna().astype(float).where(inv_vol.notna())
     long_w = inv_vol.where(longs, 0.0)
     short_w = inv_vol.where(shorts, 0.0)
     long_w = long_w.div(long_w.sum(axis=1).replace(0.0, np.nan), axis=0) * 0.5
     short_w = short_w.div(short_w.sum(axis=1).replace(0.0, np.nan), axis=0) * 0.5
-    ready = carry.notna().all(axis=1) & vol.notna().all(axis=1) & (n_valid >= 2 * k)
+    ready = n_valid >= 2 * k
     weights = (long_w - short_w).where(ready, 0.0).fillna(0.0)
     return _to_decision_time(weights, signal_timeframe)
 
