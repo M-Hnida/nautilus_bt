@@ -245,6 +245,17 @@ volume); archive holes are listed-but-not-quoted (no fills). Venue costs: Propr 
   1.21, Propr pass 58% / fail 38% -- **FAILS** the Propr bar (>= 70% / <= 10%): failures fall on
   8-15 distinct days, i.e. its ordinary daily risk does not fit 3% daily / 6% static limits.
 
-Ledger: 40 trials.  1-minute evidence for the 2025-10-10 failure hours,
-longer history (the research window gives Sharpe SEs of ~0.6), holdout, and the §5 battery of the
-skill. Nothing here is approved for production (AGENTS.md Rule 7).
+### Short-horizon market-neutral sleeves (2026-09-25, tier-1 vectorbt exploration)
+
+`scripts/research/explore_short_horizon.py`: plain vectorbt, fills one bar after the decision,
+7.5 + 1 bp per side, funding via adjusted prices, point-in-time top-30 universe; search 2020-07 ->
+2023-12, check 2024-01 -> 2025-11. **Both FAILED in every cell of both splits**: funding_timing
+(pre-settlement pressure, 15 cells) best Sharpe -1.4 / -7.9; residual_reversal (BTC-residual 4h
+reversal, 9 cells) best -4.9 / -3.1; fees exceed starting equity. A full book turned over several
+times a day cannot pay ~17 bp per round trip; the only consistent pattern is "slower is less bad".
+Short horizons need maker execution (lower fees, a fill model) or a much larger edge per trade.
+The round-3 exact-engine runs of these ideas were invalid (engine bug fixed in 6ccc778).
+
+Ledger: 40 trials (tier-1 grids are not ledger entries; their grid sizes are printed per run).
+Open before any candidate is accepted: the holdout (from 2025-12-01, unopened) and the §5 battery
+of the skill. Nothing here is approved for production (AGENTS.md Rule 7).
