@@ -126,20 +126,31 @@ def funding_carry_signal(
     """Cross-sectional funding carry, dollar-neutral and inverse-vol weighted per leg.
 
     Hypothesis: persistently high funding marks crowded leveraged longs that pay carry and
-    tend to unwind; low/negative funding marks crowded shorts. Short the `n_per_side` highest
-    trailing-funding perps, long the lowest. Being market-neutral, the book should carry far
-    less crash-day (common-factor) risk than the long-only dispersion books.
+    tend to unwind; low/negative funding marks crowded shorts. Short the highest trailing-funding
+    perps, long the lowest.
 
     Point-in-time: an asset is eligible only while listed and once its funding and vol windows
-    are full. `liquidity_top_n` (needs `quote_volume` in the frames) further restricts each
-    decision to the N most liquid assets by trailing 30-day quote volume.
+    are full. `liquidity_top_n` (needs `quote_volume`) restricts each decision to the N most
+    liquid assets by trailing 30-day quote volume.
+
+    Options (all off by default; the frozen study model uses none of them):
+      weighting="zscore"      Carver-style continuous forecast: clip(-z(funding), -forecast_cap,
+                              forecast_cap) over every eligible asset instead of top/bottom
+                              `n_per_side`; needs >= 2 * n_per_side eligible assets.
+      long_trend_window=W     falling-knife filter: an asset can only be held long while its close
+                              is above its W-bar mean (negative funding during a decline is taken
+                              as informed selling, not crowding).
+      portfolio_vol_target=T  scale the book so its ex-ante annualised volatility (trailing
+                              `cov_window`-bar covariance) is T, capped at `max_vol_scale`.
+    A day where either leg is empty is flat, so the book never turns net long or short.
     """
     panels = _panels(frames, signal_timeframe)
     closes, fundings = panels["close"], panels["funding"]
     bars_per_year = pd.Timedelta(days=365) / pd.Timedelta(signal_timeframe)
     k = int(params.get("n_per_side", 3))
     carry = fundings.rolling(int(params.get("funding_window", 7))).mean()
-    vol = closes.pct_change(fill_method=None).rolling(int(params.get("vol_window", 30))).std() * np.sqrt(bars_per_year)
+    returns = closes.pct_change(fill_method=None)
+    vol = returns.rolling(int(params.get("vol_window", 30))).std() * np.sqrt(bars_per_year)
     eligible = carry.notna() & vol.notna() & closes.notna()
     top_n = params.get("liquidity_top_n")
     if top_n is not None:
@@ -149,21 +160,54 @@ def funding_carry_signal(
         window = int(round(30 * bars_per_day))
         trailing = panels["quote_volume"].rolling(window, min_periods=max(1, window * 2 // 3)).sum()
         eligible &= trailing.where(eligible).rank(axis=1, ascending=False).le(int(top_n))
-    ranked = carry.where(eligible)
-    rank = ranked.rank(axis=1, method="first")
-    n_valid = eligible.sum(axis=1)
-    longs = rank.le(k)
-    shorts = rank.gt(n_valid.values[:, None] - k) & eligible
-    # Inverse-vol weights within each leg (`inverse_vol: false` = equal weights, for ablation).
+    long_ok = eligible.copy()
+    trend_window = params.get("long_trend_window")
+    if trend_window is not None:
+        long_ok &= closes.gt(closes.rolling(int(trend_window)).mean())
+
+    # Inverse-vol risk weights (`inverse_vol: false` = equal weights, for ablation).
     inv_vol = (1.0 / vol).replace([np.inf, -np.inf], np.nan)
     if not bool(params.get("inverse_vol", True)):
         inv_vol = inv_vol.notna().astype(float).where(inv_vol.notna())
-    long_w = inv_vol.where(longs, 0.0)
-    short_w = inv_vol.where(shorts, 0.0)
-    long_w = long_w.div(long_w.sum(axis=1).replace(0.0, np.nan), axis=0) * 0.5
-    short_w = short_w.div(short_w.sum(axis=1).replace(0.0, np.nan), axis=0) * 0.5
-    ready = n_valid >= 2 * k
+
+    n_valid = eligible.sum(axis=1)
+    if params.get("weighting", "rank") == "zscore":
+        pool = carry.where(eligible)
+        z = pool.sub(pool.mean(axis=1), axis=0).div(pool.std(axis=1).replace(0.0, np.nan), axis=0)
+        cap = float(params.get("forecast_cap", 2.0))
+        forecast = (-z).clip(-cap, cap)
+        long_raw = forecast.clip(lower=0.0).where(long_ok, 0.0) * inv_vol
+        short_raw = (-forecast).clip(lower=0.0).where(eligible, 0.0) * inv_vol
+    elif params.get("weighting", "rank") == "rank":
+        # Shorts: the top `k` of an ascending rank ("first" tie-break) -- ties are common because
+        # many perps sit at the exchange's default funding rate, so the rule is kept verbatim.
+        rank = carry.where(eligible).rank(axis=1, method="first")
+        long_rank = carry.where(long_ok).rank(axis=1, method="first")
+        long_raw = inv_vol.where(long_rank.le(k), 0.0)
+        short_raw = inv_vol.where(rank.gt(n_valid.values[:, None] - k) & eligible, 0.0)
+    else:
+        raise ValueError(f"unknown weighting {params['weighting']!r}")
+    long_sum, short_sum = long_raw.fillna(0.0).sum(axis=1), short_raw.fillna(0.0).sum(axis=1)
+    long_w = long_raw.div(long_sum.replace(0.0, np.nan), axis=0) * 0.5
+    short_w = short_raw.div(short_sum.replace(0.0, np.nan), axis=0) * 0.5
+    ready = (n_valid >= 2 * k) & (long_sum > 0.0) & (short_sum > 0.0)
     weights = (long_w - short_w).where(ready, 0.0).fillna(0.0)
+
+    target = params.get("portfolio_vol_target")
+    if target is not None:
+        window = int(params.get("cov_window", 60))
+        max_scale = float(params.get("max_vol_scale", 2.0))
+        r = returns.fillna(0.0).to_numpy()
+        w = weights.to_numpy()
+        scale = np.zeros(len(weights))
+        for t in range(window, len(weights)):
+            held = np.flatnonzero(w[t] != 0.0)
+            if held.size == 0:
+                continue
+            cov = np.cov(r[t - window + 1: t + 1, held], rowvar=False)
+            ex_ante = float(np.sqrt(max(w[t, held] @ np.atleast_2d(cov) @ w[t, held], 0.0) * bars_per_year))
+            scale[t] = min(float(target) / ex_ante, max_scale) if ex_ante > 0.0 else 0.0
+        weights = weights.mul(scale, axis=0)
     return _to_decision_time(weights, signal_timeframe)
 
 

@@ -161,6 +161,8 @@ def run_nautilus(
                     int(ts_ns[t]),
                 )
                 for t in range(market.n_bars)
+                # Every listed bar, hole-filling flat bars included, so both engines see the same
+                # inputs; the policy's `quoted` mask is what forbids trading on a hole.
                 if market.tradable[t, j]
             ]
         )
@@ -182,7 +184,7 @@ def run_nautilus(
         signal_feeds[s] = feeds
     strategy = TargetWeightStrategy(
         spec, market.instruments, instrument_ids, bar_types, signal_feeds,
-        market.close_time, market.tradable, market.force_exit, precomputed,
+        market.close_time, market.tradable, market.quoted, market.force_exit, precomputed,
     )
     engine.add_strategy(strategy)
     engine.run()

@@ -21,7 +21,10 @@ UNIVERSE = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "DOGEUSDT", "LINKUSDT", "ADAUSDT"]
 def test_signal_is_prefix_invariant(name: str) -> None:
     params = {
         "residual_fip_multi_factor": {"benchmark_symbol": "BTCUSDT"},
-        "funding_carry": {"n_per_side": 2},
+        # The optional drawdown controls cover the superset code path (trend filter, continuous
+        # forecast, covariance-based vol targeting) -- all must be prefix-invariant too.
+        "funding_carry": {"n_per_side": 2, "long_trend_window": 20, "weighting": "zscore",
+                          "portfolio_vol_target": 0.35, "cov_window": 20},
         "blend": {"components": [
             {"strategy": "ts_trend", "weight": 0.5, "universe": ["BTCUSDT", "ETHUSDT", "SOLUSDT"]},
             {"strategy": "funding_carry", "weight": 0.5, "params": {"n_per_side": 2}},
@@ -85,6 +88,33 @@ def test_engines_reconcile_on_point_in_time_universe() -> None:
     research = run_simulation(spec, market, weights)
     listing = market.close_time[np.argmax(market.tradable[:, wif])]
     assert (research.fills.loc[research.fills.symbol == "WIFUSDT", "ts"] >= listing).all()
+    for mode in ("precomputed", "online"):
+        report = compare_engines(research, run_nautilus(spec, market, weights, signal_mode=mode), spec.initial_cash)
+        assert report["verdict"] == "PASS", (mode, report)
+
+
+def test_engines_reconcile_across_archive_holes_and_delisting() -> None:
+    """LUNA 2022: archive holes (listed, not quoted) and the May delisting (forced exit)."""
+    pytest.importorskip("nautilus_trader")
+    from hyperbot.backtest.target_weight_harness import run_nautilus
+    from hyperbot.validation.parity import compare_engines
+
+    spec = RunSpec.model_validate({
+        "name": "holes_delisting", "strategy": "funding_carry", "params": {"n_per_side": 2},
+        "universe": ["BTCUSDT", "ETHUSDT", "LUNAUSDT", "FTMUSDT", "GRTUSDT", "ATOMUSDT"],
+        "alignment": "listed", "data_source": "binance_um",
+        "start": "2022-02-01", "end": "2022-06-30", "warmup_days": 45,
+        "sizing": {"mode": "fixed", "gross_scale": 1.0}, "deadband": {"mode": "l1", "threshold": 0.02},
+    })
+    market = load_market(spec)
+    if not (market.tradable & ~market.quoted).any():
+        pytest.skip("no archive holes in the local binance_um data")
+    weights = compute_signal(spec.strategy, market.frames(), spec.params, "1D")
+    research = run_simulation(spec, market, weights)
+    rows = market.close_time.get_indexer(research.fills.ts)
+    cols = [market.symbols.index(s) for s in research.fills.symbol]
+    assert market.quoted[rows, cols].all()                       # never a fill on a hole
+    assert "delisting" in set(research.fills.loc[research.fills.symbol == "LUNAUSDT", "reason"])
     for mode in ("precomputed", "online"):
         report = compare_engines(research, run_nautilus(spec, market, weights, signal_mode=mode), spec.initial_cash)
         assert report["verdict"] == "PASS", (mode, report)

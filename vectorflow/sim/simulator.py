@@ -112,7 +112,7 @@ def ledger_fill(
 
 @njit(cache=True)
 def _simulate(
-    ts_ns, day_key, close, low, high, funding_settle, decisions, has_decision, tradable, force_exit,
+    ts_ns, day_key, close, low, high, funding_settle, decisions, has_decision, tradable, quoted, force_exit,
     initial_cash, cost_rate, stop_when_terminated,
     config, fstate, istate, pending, qty_step, size_scale, min_qty, min_notional,
 ):
@@ -156,7 +156,7 @@ def _simulate(
         reason, events, equity, worst, gross = policy_step(
             t, ts_ns[t], day_key[t], close[t], low[t], high[t], balance, qty, avg_px,
             decisions[t], has_decision[t], config, fstate, istate, pending, qty_step, size_scale, min_qty, min_notional,
-            tradable[t], force_exit[t], out_delta,
+            tradable[t], quoted[t], force_exit[t], out_delta,
         )
         rec[t, 0] = equity
         rec[t, 1] = worst
@@ -205,7 +205,7 @@ def run_simulation(
     (t_end, rec, rec_status, rec_events, fund, fund_flag,
      fill_bar, fill_sym, fill_qty, fill_px, fill_fee, fill_reason) = _simulate(
         market.close_time.asi8, day_keys(market.close_time, spec), close, low, high,
-        market.funding_settle, decisions, has_decision, tradable, market.force_exit,
+        market.funding_settle, decisions, has_decision, tradable, market.quoted, market.force_exit,
         float(spec.initial_cash), spec.execution.cost_rate,
         stop_when_terminated, policy.config, policy.fstate, policy.istate, policy.pending,
         policy.qty_step, policy.size_scale, policy.min_qty, policy.min_notional,

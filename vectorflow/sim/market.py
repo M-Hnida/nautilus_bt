@@ -17,9 +17,11 @@ Everything an engine could otherwise derive differently is fixed here, once:
 * **Lot constraints.** Per-symbol qty step / min qty / min notional from a venue spec file;
   missing symbols get a derived step and are flagged ``spec_source="derived"``.
 * **Point-in-time universes** (``alignment="listed"``). The index is the union of every
-  symbol's bars; a symbol is tradable from its first to its last bar (gaps inside that span
-  become flat bars at the previous close, zero volume); outside it prices are NaN for signals
-  and the engines see it as untradable. A symbol whose data ends before the panel does is
+  symbol's bars; a symbol is listed (``tradable``) from its first to its last bar. Missing
+  bars inside that span (archive holes) become flat bars at the previous close with zero volume
+  so signals and marks stay continuous, but they are not ``quoted``: neither engine may trade a
+  symbol on a bar that has no real print. Outside the span prices are NaN for signals and the
+  engines see the symbol as unlisted. A symbol whose data ends before the panel does is
   treated as delisted: ``force_exit`` marks its last bar so both engines close it there.
 * **Exact funding.** Files carrying ``funding_settle`` (the rate settled at that hour) are
   settled from it directly -- correct for 4h and 8h intervals; older files use the 8h-block
@@ -75,7 +77,8 @@ class MarketData:
     funding_settle: np.ndarray       # rate settled at close_time[t] (0 elsewhere)
     instruments: Dict[str, InstrumentSpec]
     exec_timeframe: pd.Timedelta
-    tradable: np.ndarray             # bool (T, N): symbol listed at this bar
+    tradable: np.ndarray             # bool (T, N): symbol listed at this bar (marked)
+    quoted: np.ndarray               # bool (T, N): a real bar printed (orders allowed)
     force_exit: np.ndarray           # bool (T, N): last bar before a delisting
     quote_volume: Optional[np.ndarray] = None          # signal input when the source has it
     funding_settle_src: Optional[np.ndarray] = None    # settle rate stamped at the hour's OPEN (signal input)
@@ -101,6 +104,7 @@ class MarketData:
             instruments=self.instruments,
             exec_timeframe=self.exec_timeframe,
             tradable=self.tradable[start:],
+            quoted=self.quoted[start:],
             force_exit=self.force_exit[start:],
             quote_volume=None if self.quote_volume is None else self.quote_volume[start:],
             funding_settle_src=None if self.funding_settle_src is None else self.funding_settle_src[start:],
@@ -223,6 +227,7 @@ def _listed_panel(frames: Dict[str, pd.DataFrame], exec_tf: pd.Timedelta) -> tup
         g = f.reindex(grid)
         inside = (grid >= f.index[0]) & (grid <= f.index[-1])
         gap = inside & g["close"].isna().to_numpy()
+        g["quoted"] = inside & ~gap
         prev_close = g["close"].ffill()
         for col in ("open", "high", "low", "close"):
             g.loc[gap, col] = prev_close[gap]
@@ -265,7 +270,7 @@ def load_market(spec: RunSpec) -> MarketData:
     has_qv = all("quote_volume" in f for f in frames.values())
 
     cols: Dict[str, List[np.ndarray]] = {k: [] for k in (
-        "open", "high", "low", "close", "volume", "funding_raw", "funding_settle", "tradable", "force_exit",
+        "open", "high", "low", "close", "volume", "funding_raw", "funding_settle", "tradable", "quoted", "force_exit",
         "quote_volume", "funding_settle_src")}
     instruments: Dict[str, InstrumentSpec] = {}
     volume_scales: Dict[str, float] = {}
@@ -290,6 +295,7 @@ def load_market(spec: RunSpec) -> MarketData:
         cols["low"].append(lo)
         cols["close"].append(c)
         cols["tradable"].append(listed)
+        cols["quoted"].append(f["quoted"].fillna(False).to_numpy(dtype=bool) if "quoted" in f else listed)
         # Delisting: the symbol's data ends well before the panel's last bar (files downloaded a
         # few hours apart must not read as delistings).
         exit_mask = np.zeros(len(open_time), dtype=bool)
@@ -360,6 +366,7 @@ def load_market(spec: RunSpec) -> MarketData:
         instruments=instruments,
         exec_timeframe=exec_tf,
         tradable=stack["tradable"].astype(bool),
+        quoted=stack["quoted"].astype(bool),
         force_exit=stack["force_exit"].astype(bool),
         quote_volume=stack.get("quote_volume"),
         funding_settle_src=stack.get("funding_settle_src"),

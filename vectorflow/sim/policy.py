@@ -20,7 +20,9 @@ Bar sequence inside `policy_step` (bar interval (ts - exec_tf, ts]):
   5. profit target (optionally flatten and stop);
   6. queue a new decision for `bar + delay`; execute a due decision;
   7. close any position in a symbol on its last bar before delisting (`force_exit`).
-Untradable symbols (not listed at this bar) get a zero target and are never marked.
+Unlisted symbols get a zero target and are never marked. Listed symbols without a real print
+on this bar (`quoted` false, e.g. an archive hole) are marked at their last price but receive no
+order of any kind -- rebalance, breaker, barrier, target or delisting exit wait for a real bar.
 """
 
 from __future__ import annotations
@@ -93,9 +95,9 @@ def _sod_basis(config: np.ndarray, equity: float, balance: float) -> float:
 
 
 @njit(cache=True)
-def _flatten(qty: np.ndarray, out_delta: np.ndarray) -> None:
+def _flatten(qty: np.ndarray, quoted: np.ndarray, out_delta: np.ndarray) -> None:
     for j in range(qty.shape[0]):
-        out_delta[j] = -qty[j] if qty[j] != 0.0 else 0.0
+        out_delta[j] = -qty[j] if (qty[j] != 0.0 and quoted[j]) else 0.0
 
 
 @njit(cache=True)
@@ -112,7 +114,7 @@ def _gear(config: np.ndarray, equity: float) -> float:
 def _rebalance(
     config: np.ndarray, fstate: np.ndarray, weights: np.ndarray, equity: float, close: np.ndarray, qty: np.ndarray,
     qty_step: np.ndarray, size_scale: np.ndarray, min_qty: np.ndarray, min_notional: np.ndarray,
-    tradable: np.ndarray, out_delta: np.ndarray,
+    tradable: np.ndarray, quoted: np.ndarray, out_delta: np.ndarray,
 ) -> int:
     n = close.shape[0]
     gear = _gear(config, equity)
@@ -147,7 +149,7 @@ def _rebalance(
 
     count = 0
     for j in range(n):
-        if not active[j] or not tradable[j]:
+        if not active[j] or not tradable[j] or not quoted[j]:
             continue
         delta = np.rint((target[j] - qty[j]) * size_scale[j]) / size_scale[j]
         if delta == 0.0:
@@ -167,7 +169,7 @@ def policy_step(
     decision: np.ndarray, has_decision: bool,
     config: np.ndarray, fstate: np.ndarray, istate: np.ndarray, pending: np.ndarray,
     qty_step: np.ndarray, size_scale: np.ndarray, min_qty: np.ndarray, min_notional: np.ndarray,
-    tradable: np.ndarray, force_exit: np.ndarray, out_delta: np.ndarray,
+    tradable: np.ndarray, quoted: np.ndarray, force_exit: np.ndarray, out_delta: np.ndarray,
 ):
     """One bar of the policy. Mutates fstate, istate, pending; writes orders to out_delta.
 
@@ -213,7 +215,7 @@ def policy_step(
                 istate[I_FAIL_REASON] = fail
                 istate[I_FAIL_TS] = ts_ns
                 events |= EV_FAILED
-                _flatten(qty, out_delta)
+                _flatten(qty, quoted, out_delta)
                 reason = 3
                 flattened = True
 
@@ -225,7 +227,7 @@ def policy_step(
             istate[I_BREAKERS] += 1
             istate[I_HAS_PENDING] = 0
             events |= EV_BREAKER
-            _flatten(qty, out_delta)
+            _flatten(qty, quoted, out_delta)
             reason = 2
             flattened = True
 
@@ -243,7 +245,7 @@ def policy_step(
             events |= EV_PASSED
             if config[C_HALT_ON_TARGET] != 0.0:
                 istate[I_TERMINATED] = 1
-                _flatten(qty, out_delta)
+                _flatten(qty, quoted, out_delta)
                 reason = 4
                 flattened = True
 
@@ -259,14 +261,14 @@ def policy_step(
         and istate[I_HAS_PENDING] == 1 and bar >= istate[I_PENDING_DUE]
     ):
         count = _rebalance(config, fstate, pending, equity, close, qty, qty_step, size_scale, min_qty, min_notional,
-                           tradable, out_delta)
+                           tradable, quoted, out_delta)
         istate[I_HAS_PENDING] = 0
         if count > 0:
             istate[I_REBALANCES] += 1
             reason = 1
 
     for j in range(n):
-        if force_exit[j] and qty[j] != 0.0:
+        if force_exit[j] and quoted[j] and qty[j] != 0.0:
             out_delta[j] = -qty[j]
             if reason == 0:
                 reason = 5
@@ -366,8 +368,10 @@ class ExecutionPolicy:
         decision: Optional[np.ndarray] = None,
         tradable: Optional[np.ndarray] = None,
         force_exit: Optional[np.ndarray] = None,
+        quoted: Optional[np.ndarray] = None,
     ) -> List[Order]:
         tradable = np.ones(self.n, dtype=np.bool_) if tradable is None else np.asarray(tradable, dtype=np.bool_)
+        quoted = tradable if quoted is None else np.asarray(quoted, dtype=np.bool_)
         force_exit = np.zeros(self.n, dtype=np.bool_) if force_exit is None else np.asarray(force_exit, dtype=np.bool_)
         has_decision = decision is not None and not bool(np.all(np.isnan(decision)))
         dec = np.asarray(decision, dtype=np.float64) if has_decision else self.pending
@@ -376,7 +380,7 @@ class ExecutionPolicy:
             bar_index, ts.value, key, close, low, high, float(account.balance),
             np.asarray(account.qty, dtype=np.float64), np.asarray(account.avg_px, dtype=np.float64),
             dec, has_decision, self.config, self.fstate, self.istate, self.pending,
-            self.qty_step, self.size_scale, self.min_qty, self.min_notional, tradable, force_exit, self._out,
+            self.qty_step, self.size_scale, self.min_qty, self.min_notional, tradable, quoted, force_exit, self._out,
         )
         self._records.append(self._record(ts, equity, worst, account.balance, gross))
         self._log_events(ts, events, equity)

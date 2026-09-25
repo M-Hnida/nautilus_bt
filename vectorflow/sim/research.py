@@ -225,19 +225,23 @@ def ablate(
         else:
             verdict = "NEUTRAL"
         rows.append({"feature": feature, "sharpe_without": v_full["sharpe"], "delta_sharpe": d_sharpe,
+                     "max_drawdown_without": v_full["max_drawdown_daily"], "calmar_without": v_full["calmar"],
                      "delta_sharpe_in_se": d_sharpe / se if se else float("nan"),
                      "pass_without": v_ch["pass_rate"], "fail_without": v_ch["fail_rate"],
                      "delta_fail": d_fail, "verdict": verdict})
     return {"label": label, "rule_set": rule_set, "base_sharpe": b_full["sharpe"], "sharpe_se": se,
+            "base_max_drawdown": b_full["max_drawdown_daily"], "base_calmar": b_full["calmar"],
             "base_pass": b_ch["pass_rate"], "base_fail": b_ch["fail_rate"], "features": rows}
 
 
 def format_ablation(report: Dict[str, Any]) -> str:
     lines = [f"ABLATION {report['label']} [{report['rule_set']}]: base sharpe {report['base_sharpe']:.2f} "
-             f"(SE {report['sharpe_se']:.2f}), pass {report['base_pass']:.0%} fail {report['base_fail']:.0%}"]
+             f"(SE {report['sharpe_se']:.2f}), maxDD {report['base_max_drawdown']:.1%}, calmar {report['base_calmar']:.2f}, "
+             f"pass {report['base_pass']:.0%} fail {report['base_fail']:.0%}"]
     for r in report["features"]:
         lines.append(f"    - {r['feature']:28s} sharpe without {r['sharpe_without']:5.2f} "
-                     f"(delta {r['delta_sharpe']:+.2f} = {r['delta_sharpe_in_se']:+.1f} SE) "
+                     f"(delta {r['delta_sharpe']:+.2f} = {r['delta_sharpe_in_se']:+.1f} SE) maxDD {r['max_drawdown_without']:.1%} "
+                     f"calmar {r['calmar_without']:.2f} "
                      f"pass/fail without {r['pass_without']:.0%}/{r['fail_without']:.0%} -> {r['verdict']}")
     return "\n".join(lines)
 

@@ -42,6 +42,7 @@ class TargetWeightStrategy(Strategy):
         signal_feeds: Dict[str, Dict[str, pd.Series]],
         close_time: pd.DatetimeIndex,
         tradable: np.ndarray,
+        quoted: np.ndarray,
         force_exit: np.ndarray,
         precomputed: Optional[pd.DataFrame] = None,
     ) -> None:
@@ -61,6 +62,7 @@ class TargetWeightStrategy(Strategy):
         # Listing schedule: which symbols print a bar at each timestamp, and delisting exits.
         self.row_of = {int(ts): i for i, ts in enumerate(close_time.asi8)}
         self.tradable = tradable
+        self.quoted = quoted
         self.force_exit = force_exit
         self.signal_tf_ns = pd.Timedelta(spec.execution.signal_timeframe).value
         self.exec_tf = pd.Timedelta(spec.execution.exec_timeframe)
@@ -142,12 +144,12 @@ class TargetWeightStrategy(Strategy):
         return AccountView(balance, qty, avg)
 
     def _on_timestamp(self, ts: pd.Timestamp, row: int) -> None:
-        tradable = self.tradable[row]
+        tradable, quoted = self.tradable[row], self.quoted[row]
         last = {k: np.array([self._buffers[s][k][-1] if tradable[j] else 0.0 for j, s in enumerate(self.symbols)])
                 for k in ("close", "low", "high")}
         orders = self.policy.on_bar(
             self._bar_index, ts, last["close"], last["low"], last["high"], self._account_view(),
-            self._decision(ts), tradable=tradable, force_exit=self.force_exit[row],
+            self._decision(ts), tradable=tradable, force_exit=self.force_exit[row], quoted=quoted,
         )
         for order in orders:
             symbol = self.symbols[order.index]
