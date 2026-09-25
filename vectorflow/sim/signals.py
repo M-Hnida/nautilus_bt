@@ -42,6 +42,37 @@ def _panels(frames: Dict[str, pd.DataFrame], signal_timeframe: str) -> Dict[str,
     return {k: v.loc[complete] for k, v in panels.items()}
 
 
+def _liquid(
+    eligible: pd.DataFrame, panels: Dict[str, pd.DataFrame], params: Dict[str, Any], signal_timeframe: str
+) -> pd.DataFrame:
+    """Restrict `eligible` to the `liquidity_top_n` assets by trailing 30-day quote volume (if set)."""
+    top_n = params.get("liquidity_top_n")
+    if top_n is None:
+        return eligible
+    if "quote_volume" not in panels:
+        raise ValueError("liquidity_top_n needs quote_volume in the market data")
+    window = int(round(30 * pd.Timedelta(days=1) / pd.Timedelta(signal_timeframe)))
+    trailing = panels["quote_volume"].rolling(window, min_periods=max(1, window * 2 // 3)).sum()
+    return eligible & trailing.where(eligible).rank(axis=1, ascending=False).le(int(top_n))
+
+
+def _long_short(
+    score: pd.DataFrame, eligible: pd.DataFrame, inv_vol: pd.DataFrame, k: int
+) -> pd.DataFrame:
+    """Dollar-neutral book: long the `k` lowest scores, short the `k` highest, inverse-vol within
+    each leg (0.5 gross per leg); flat when either leg cannot be filled."""
+    ranked = score.where(eligible)
+    long_rank = ranked.rank(axis=1, method="first")
+    short_rank = ranked.rank(axis=1, method="first", ascending=False)
+    long_raw = inv_vol.where(long_rank.le(k) & eligible, 0.0)
+    short_raw = inv_vol.where(short_rank.le(k) & eligible, 0.0)
+    long_sum, short_sum = long_raw.fillna(0.0).sum(axis=1), short_raw.fillna(0.0).sum(axis=1)
+    ready = (eligible.sum(axis=1) >= 2 * k) & (long_sum > 0.0) & (short_sum > 0.0)
+    weights = (long_raw.div(long_sum.replace(0.0, np.nan), axis=0)
+               - short_raw.div(short_sum.replace(0.0, np.nan), axis=0)) * 0.5
+    return weights.where(ready, 0.0).fillna(0.0)
+
+
 def _to_decision_time(weights: pd.DataFrame, signal_timeframe: str) -> pd.DataFrame:
     out = weights.copy()
     out.index = out.index + pd.Timedelta(signal_timeframe)
@@ -151,15 +182,7 @@ def funding_carry_signal(
     carry = fundings.rolling(int(params.get("funding_window", 7))).mean()
     returns = closes.pct_change(fill_method=None)
     vol = returns.rolling(int(params.get("vol_window", 30))).std() * np.sqrt(bars_per_year)
-    eligible = carry.notna() & vol.notna() & closes.notna()
-    top_n = params.get("liquidity_top_n")
-    if top_n is not None:
-        if "quote_volume" not in panels:
-            raise ValueError("liquidity_top_n needs quote_volume in the market data")
-        bars_per_day = pd.Timedelta(days=1) / pd.Timedelta(signal_timeframe)
-        window = int(round(30 * bars_per_day))
-        trailing = panels["quote_volume"].rolling(window, min_periods=max(1, window * 2 // 3)).sum()
-        eligible &= trailing.where(eligible).rank(axis=1, ascending=False).le(int(top_n))
+    eligible = _liquid(carry.notna() & vol.notna() & closes.notna(), panels, params, signal_timeframe)
     long_ok = eligible.copy()
     trend_window = params.get("long_trend_window")
     if trend_window is not None:
@@ -211,6 +234,65 @@ def funding_carry_signal(
     return _to_decision_time(weights, signal_timeframe)
 
 
+def residual_reversal_signal(
+    frames: Dict[str, pd.DataFrame], params: Dict[str, Any], signal_timeframe: str
+) -> pd.DataFrame:
+    """Short-horizon cross-sectional reversal of BTC-residual returns, dollar-neutral.
+
+    Hypothesis: over a few hours, moves not explained by the market (liquidation cascades,
+    one-sided flow in thin books) overshoot and partially revert. Residual = r_i - beta_i * r_BTC
+    (beta over `beta_window` bars); the book is long the `n_per_side` biggest residual losers over
+    `lookback` bars and short the biggest winners, inverse-vol weighted. BTC itself is not traded.
+    """
+    panels = _panels(frames, signal_timeframe)
+    closes = panels["close"]
+    returns = closes.pct_change(fill_method=None)
+    bench = str(params.get("benchmark", "BTCUSDT"))
+    market = returns[bench]
+    window = int(params.get("beta_window", 42))
+    beta = returns.rolling(window).cov(market).div(market.rolling(window).var(), axis=0)
+    residual = (returns - beta.mul(market, axis=0)).rolling(int(params.get("lookback", 1))).sum()
+    vol = returns.rolling(int(params.get("vol_window", 42))).std()
+    eligible = _liquid(residual.notna() & vol.notna() & closes.notna(), panels, params, signal_timeframe)
+    eligible[bench] = False
+    weights = _long_short(residual, eligible, (1.0 / vol).replace([np.inf, -np.inf], np.nan),
+                          int(params.get("n_per_side", 5)))
+    return _to_decision_time(weights, signal_timeframe)
+
+
+def funding_timing_signal(
+    frames: Dict[str, pd.DataFrame], params: Dict[str, Any], signal_timeframe: str
+) -> pd.DataFrame:
+    """Pre-settlement funding pressure, dollar-neutral, hourly.
+
+    Hypothesis: holders of the paying side trim before a funding settlement to avoid the charge,
+    pushing price against them into the snapshot. In the `pre_hours` hours before each asset's
+    next settlement, short the `n_per_side` highest last-settled funding rates and long the lowest;
+    flat otherwise. The next settlement = last settlement + that asset's last observed interval
+    (4h or 8h), so the schedule is causal. Needs `funding_settle` data and a 1h signal timeframe.
+    """
+    if pd.Timedelta(signal_timeframe) != pd.Timedelta(hours=1):
+        raise ValueError("funding_timing needs signal_timeframe 1h")
+    panels = _panels(frames, signal_timeframe)
+    closes, settled = panels["close"], panels["funding"]
+    stamps = pd.DataFrame(np.where(settled.ne(0.0) & settled.notna(), settled.index.values[:, None], np.datetime64("NaT")),
+                          index=settled.index, columns=settled.columns).apply(pd.to_datetime, utc=True)
+    last_time = stamps.ffill()
+    interval = stamps.apply(lambda col: col.dropna().diff()).reindex(settled.index).ffill()
+    last_rate = settled.where(settled.ne(0.0)).ffill()
+    # Panels are labelled by bar OPEN time; the decision is taken at the bar's close.
+    decision = pd.Series(settled.index + pd.Timedelta(hours=1), index=settled.index)
+    hours_to_next = (last_time + interval).sub(decision, axis=0) / pd.Timedelta(hours=1)
+    pre = int(params.get("pre_hours", 2))
+    # A decision at S-(h) fills one bar later, so exposure covers the last `pre` hours before S.
+    in_window = hours_to_next.ge(2) & hours_to_next.le(pre + 1)
+    vol = closes.pct_change(fill_method=None).rolling(int(params.get("vol_window", 168))).std()
+    eligible = _liquid(in_window & last_rate.notna() & vol.notna() & closes.notna(), panels, params, signal_timeframe)
+    weights = _long_short(last_rate, eligible, (1.0 / vol).replace([np.inf, -np.inf], np.nan),
+                          int(params.get("n_per_side", 5)))
+    return _to_decision_time(weights, signal_timeframe)
+
+
 def blend_signal(
     frames: Dict[str, pd.DataFrame], params: Dict[str, Any], signal_timeframe: str
 ) -> pd.DataFrame:
@@ -239,6 +321,8 @@ SIGNALS: Dict[str, SignalFunction] = {
     "ts_momentum_vol": ts_momentum_vol_signal,
     "funding_carry": funding_carry_signal,
     "blend": blend_signal,
+    "residual_reversal": residual_reversal_signal,
+    "funding_timing": funding_timing_signal,
 }
 
 

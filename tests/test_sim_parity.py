@@ -29,16 +29,19 @@ def test_signal_is_prefix_invariant(name: str) -> None:
             {"strategy": "ts_trend", "weight": 0.5, "universe": ["BTCUSDT", "ETHUSDT", "SOLUSDT"]},
             {"strategy": "funding_carry", "weight": 0.5, "params": {"n_per_side": 2}},
         ]},
+        "residual_reversal": {"n_per_side": 2, "lookback": 2, "beta_window": 20, "vol_window": 20},
+        "funding_timing": {"n_per_side": 2, "pre_hours": 2, "vol_window": 48},
     }.get(name, {})
+    timeframe = "1h" if name == "funding_timing" else "1D"
     spec = RunSpec(name="causality", strategy=name, params=params, universe=UNIVERSE,
                    start="2025-03-01", end="2025-06-30", warmup_days=150)
     market = load_market(spec)
-    full = compute_signal(name, market.frames(), params, "1D")
-    checkpoints = full.index[full.index >= spec.trade_start][::20]
-    assert len(checkpoints) >= 3
+    full = compute_signal(name, market.frames(), params, timeframe)
+    live = full.index[full.index >= spec.trade_start]
+    checkpoints = live[np.linspace(0, len(live) - 1, 6).astype(int)]
     for ts in checkpoints:
         upto = int(market.close_time.get_indexer([ts])[0]) + 1
-        truncated = compute_signal(name, market.frames(upto), params, "1D")
+        truncated = compute_signal(name, market.frames(upto), params, timeframe)
         assert truncated.index[-1] == ts
         np.testing.assert_array_equal(truncated.iloc[-1].to_numpy(), full.loc[ts].to_numpy())
 
