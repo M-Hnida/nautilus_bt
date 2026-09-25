@@ -273,7 +273,7 @@ and `quant_validator.py` implements OOS split, block-bootstrap MC, barrier MC an
 ## 📝 NOTES
 
 ### Monte Carlo naming
-- **Parameter MC** (`vectorflow/optimization/param_monte_carlo.py`) — parameter sensitivity
+- **Parameter sensitivity**: vectorbt parameter grids in tier-1 files + `--grid` walk-forward in the battery
 - **Path MC** (`vectorflow/validation/path_randomization.py`) — sequence dependency
 
 ### Data loading order

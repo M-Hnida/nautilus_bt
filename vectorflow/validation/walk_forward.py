@@ -1,250 +1,158 @@
-#!/usr/bin/env python3
 """
-Walk-Forward Analysis Engine.
-Implements robust rolling out-of-sample parameter optimization and validation.
-Dynamically handles candle frequency to ensure time intervals accurately reflect calendar days.
-Data may be a single OHLC DataFrame or a dict {symbol: DataFrame}; all access goes through the
-data-shape adapters so both forms walk forward identically.
+Walk-forward model selection over candidate return streams (engine-agnostic).
+
+Feed it daily returns of several candidates -- a parameter grid from a vectorbt exploration,
+exact-engine runs of neighbouring settings, or Nautilus runs. For each fold the candidate is
+chosen on the train window ONLY and recorded on the following non-overlapping test window; a
+fixed baseline is evaluated on the same windows. Metrics come from vectorbt's returns accessor
+(365-day year), so they match every other report in the repo.
 """
 
-from itertools import product
-from typing import Any, Dict, List, Tuple
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Callable, Dict, List, Mapping, Optional
+
 import numpy as np
 import pandas as pd
-import vectorbt as vbt
+import vectorbt as vbt  # noqa: F401  (registers the .vbt accessor)
 
-from vectorflow.core.data_loader import data_index, data_length, slice_data, to_ohlc
-from vectorflow.core.portfolio_builder import create_portfolio, get_optimization_grid
-from vectorflow.optimization.grid_search import expand_parameter_grid
-
-DEFAULT_TRAIN_DAYS = 365
-DEFAULT_TEST_DAYS = 90
-MAX_WINDOWS = 10
-MAX_PARAM_COMBINATIONS = 200
-
-STABILITY_THRESHOLD_STABLE = 0.7
-STABILITY_THRESHOLD_MODERATE = 0.4
-SIMPLE_WALKFORWARD_TRAIN_RATIO = 0.8
+DEFAULT_IMPROVEMENT_SHARPE: float = 0.05
+DEFAULT_IMPROVEMENT_DRAWDOWN: float = 0.03
 
 
-def infer_bars_per_day_and_freq(index: pd.DatetimeIndex) -> Tuple[int, str]:
-    """
-    Infer the number of bars per day and frequency string from DatetimeIndex.
-    """
-    if len(index) < 2:
-        return 24, "1h"
-
-    diffs = pd.Series(index).diff().dropna()
-    median_seconds = diffs.median().total_seconds()
-
-    if median_seconds <= 0:
-        return 24, "1h"
-
-    seconds_in_day = 86400
-    bars_per_day = max(1, int(round(seconds_in_day / median_seconds)))
-
-    if 3500 <= median_seconds <= 3700:
-        frequency_string = "1h"
-    elif 85000 <= median_seconds <= 87000:
-        frequency_string = "1d"
-    elif 55 <= median_seconds <= 65:
-        frequency_string = "1m"
-    elif 290 <= median_seconds <= 310:
-        frequency_string = "5m"
-    elif 890 <= median_seconds <= 910:
-        frequency_string = "15m"
-    elif 14300 <= median_seconds <= 14500:
-        frequency_string = "4h"
-    else:
-        frequency_string = "1h"
-
-    return bars_per_day, frequency_string
+def performance_metrics(daily_returns: pd.Series) -> Dict[str, float]:
+    """Return metrics from vectorbt; `max_drawdown` is NEGATIVE (peak-to-trough)."""
+    r = daily_returns.dropna()
+    if len(r) < 2:
+        return {"n_days": int(len(r)), "total_return": 0.0, "annualized_return": 0.0, "sharpe_ratio": 0.0,
+                "sortino_ratio": 0.0, "max_drawdown": 0.0, "calmar_ratio": 0.0}
+    acc = r.vbt.returns(freq="1D", year_freq="365 days")
+    return {
+        "n_days": int(len(r)),
+        "total_return": float(acc.total()),
+        "annualized_return": float(acc.annualized()),
+        "sharpe_ratio": float(np.nan_to_num(acc.sharpe_ratio())),
+        "sortino_ratio": float(np.nan_to_num(acc.sortino_ratio())),
+        "max_drawdown": float(acc.max_drawdown()),
+        "calmar_ratio": float(np.nan_to_num(acc.calmar_ratio())),
+    }
 
 
-def optimize_window(
-    strategy_name: str,
-    data: Any,
-    expanded_grid: Dict[str, List[Any]],
-    max_combinations: int = MAX_PARAM_COMBINATIONS,
-) -> Tuple[Dict[str, Any], float]:
-    """Optimize parameters on a single train window."""
-    from vectorflow.core.portfolio_builder import get_default_parameters
+@dataclass
+class WalkForwardConfig:
+    """Rolling walk-forward window geometry, in daily bars."""
 
-    parameter_names = list(expanded_grid.keys())
-    parameter_values = list(expanded_grid.values())
-    combinations = list(product(*parameter_values))
+    train_days: int = 365
+    test_days: int = 60
+    step_days: Optional[int] = None
+    min_folds: int = 10
+    train_metric: str = "sharpe_ratio"
 
-    best_parameters = get_default_parameters(strategy_name)
-    best_sharpe = -float("inf")
+    def __post_init__(self) -> None:
+        if self.step_days is None:
+            self.step_days = self.test_days
 
-    test_limit = min(len(combinations), max_combinations)
-
-    for combination in combinations[:test_limit]:
-        parameters = dict(zip(parameter_names, combination))
-        try:
-            portfolio = create_portfolio(strategy_name, data, parameters)
-            stats = portfolio.stats()
-            sharpe_raw = stats.get("Sharpe Ratio") if stats is not None else None
-
-            if sharpe_raw is not None and np.isfinite(float(sharpe_raw)):
-                sharpe = float(sharpe_raw)
-                if sharpe > best_sharpe:
-                    best_sharpe = sharpe
-                    best_parameters = parameters
-        except Exception:
-            continue
-
-    return best_parameters, best_sharpe if np.isfinite(best_sharpe) else 0.0
+    def fold_bounds(self, n: int) -> List[tuple]:
+        bounds, start = [], 0
+        while start + self.train_days + self.test_days <= n:
+            bounds.append((start, start + self.train_days, start + self.train_days + self.test_days))
+            start += int(self.step_days)
+        return bounds
 
 
-def calculate_stability(windows: List[Dict[str, Any]]) -> str:
-    """Calculate parameter stability across walk-forward windows."""
-    if len(windows) < 2:
-        return "insufficient_data"
+def _default_selector(train_metric: str) -> Callable[[Mapping[str, pd.Series]], str]:
+    """Pick the candidate with the best train-window metric; ties go to the first name."""
 
-    parameter_sets = [w.get("best_params", {}) for w in windows if "best_params" in w]
-    if not parameter_sets:
-        return "no_optimization"
+    def select(train_slice: Mapping[str, pd.Series]) -> str:
+        scores = {name: performance_metrics(s)[train_metric] for name, s in train_slice.items()}
+        return max(scores, key=lambda k: (round(scores[k], 4), -list(scores).index(k)))
 
-    unique_combinations = len(set(str(sorted(p.items())) for p in parameter_sets))
-    stability_ratio = 1.0 - (unique_combinations / len(parameter_sets))
-
-    if stability_ratio >= STABILITY_THRESHOLD_STABLE:
-        return "stable"
-    elif stability_ratio >= STABILITY_THRESHOLD_MODERATE:
-        return "moderate"
-    return "unstable"
+    return select
 
 
-def _finite_sharpe(stats: Any) -> float:
-    """Extract Sharpe Ratio, coercing NaN/inf (e.g. zero-volatility windows) to 0.0."""
-    if stats is None:
-        return 0.0
-    try:
-        value = float(stats.get("Sharpe Ratio", 0.0))
-    except (TypeError, ValueError):
-        return 0.0
-    return value if np.isfinite(value) else 0.0
-
-
-def run_walkforward_analysis(
-    strategy_context: Any,
-    data: Any,
-    train_days: int = DEFAULT_TRAIN_DAYS,
-    test_days: int = DEFAULT_TEST_DAYS,
+def walk_forward_select(
+    candidate_returns: Mapping[str, pd.Series],
+    config: Optional[WalkForwardConfig] = None,
+    baseline: Optional[str] = None,
+    selector: Optional[Callable[[Mapping[str, pd.Series]], str]] = None,
 ) -> Dict[str, Any]:
+    """Walk-forward model selection, strictly causal (see module docstring).
+
+    The stitched curve is a model-SELECTION evaluation, not one tradable equity path: capital is
+    flat at each test-window boundary. Walk-forward efficiency = test Sharpe of the selected
+    candidates / their train Sharpe.
     """
-    Run walk-forward optimization and out-of-sample testing.
-    Dynamically converts days into bar counts based on data frequency.
-    """
-    strategy_name = getattr(strategy_context, "name", str(strategy_context))
-    optimization_grid = get_optimization_grid(strategy_name)
+    if not candidate_returns:
+        raise ValueError("candidate_returns must contain at least one series.")
+    cfg = config or WalkForwardConfig()
+    names = list(candidate_returns)
+    baseline = baseline or names[0]
+    if baseline not in candidate_returns:
+        raise ValueError(f"baseline '{baseline}' is not one of the candidates: {names}")
 
-    if not optimization_grid:
-        return simple_walkforward(strategy_context, data)
+    index = None
+    for s in candidate_returns.values():
+        index = s.index if index is None else index.intersection(s.index)
+    if index is None or len(index) == 0:
+        raise ValueError("Candidate series share no common index.")
+    aligned = {k: v.reindex(index).fillna(0.0) for k, v in candidate_returns.items()}
+    bounds = cfg.fold_bounds(len(index))
+    if not bounds:
+        raise ValueError(f"No walk-forward folds fit: {len(index)} bars with train={cfg.train_days}, test={cfg.test_days}.")
+    select = selector or _default_selector(cfg.train_metric)
 
-    expanded_grid = expand_parameter_grid(optimization_grid)
+    folds: List[Dict[str, Any]] = []
+    selected_parts, baseline_parts, test_spans = [], [], []
+    for i, (tr_start, tr_end, te_end) in enumerate(bounds):
+        train_slice = {k: v.iloc[tr_start:tr_end] for k, v in aligned.items()}
+        chosen = select(train_slice)
+        sel, base = aligned[chosen].iloc[tr_end:te_end], aligned[baseline].iloc[tr_end:te_end]
+        selected_parts.append(sel)
+        baseline_parts.append(base)
+        test_spans.append((tr_end, te_end))
+        folds.append({
+            "fold": i + 1,
+            "train_start": str(index[tr_start]), "train_end": str(index[tr_end - 1]),
+            "test_start": str(index[tr_end]), "test_end": str(index[te_end - 1]),
+            "selected": chosen,
+            "train_metric": performance_metrics(train_slice[chosen])[cfg.train_metric],
+            "selected_test_return": float((1.0 + sel).prod() - 1.0),
+            "baseline_test_return": float((1.0 + base).prod() - 1.0),
+            "selected_test_sharpe": performance_metrics(sel)["sharpe_ratio"],
+            "baseline_test_sharpe": performance_metrics(base)["sharpe_ratio"],
+        })
 
-    index = data_index(data)
-    if not isinstance(index, pd.DatetimeIndex):
-        raise ValueError("Walk-forward analysis requires data with a DatetimeIndex.")
-
-    bars_per_day, frequency_string = infer_bars_per_day_and_freq(index)
-    train_bars = train_days * bars_per_day
-    test_bars = test_days * bars_per_day
-    total_bars = data_length(data)
-
-    # If dataset is smaller than required, adaptively scale windows
-    if total_bars < (train_bars + test_bars):
-        # Scale to fit at least 2 windows (e.g. 60% train, 20% test, 20% second test)
-        train_bars = max(50, int(total_bars * 0.5))
-        test_bars = max(20, int(total_bars * 0.25))
-
-    number_of_windows = min(MAX_WINDOWS, max(1, (total_bars - train_bars) // test_bars))
-
-    windows = []
-    for window_idx in range(number_of_windows):
-        start_index = window_idx * test_bars
-        train_end_index = start_index + train_bars
-        test_end_index = train_end_index + test_bars
-
-        if test_end_index > total_bars:
-            break
-
-        train_data = slice_data(data, start_index, train_end_index)
-        test_data = slice_data(data, train_end_index, test_end_index)
-
-        best_params, train_sharpe = optimize_window(strategy_name, train_data, expanded_grid)
-
-        # Out of sample test
-        test_portfolio = create_portfolio(strategy_name, test_data, best_params)
-        test_sharpe = _finite_sharpe(test_portfolio.stats())
-
-        # Holding benchmark
-        try:
-            close_col = to_ohlc(test_data)["close"]
-            hold_portfolio = vbt.Portfolio.from_holding(close_col, freq=frequency_string)
-            hold_sharpe = _finite_sharpe(hold_portfolio.stats())
-        except Exception:
-            hold_sharpe = 0.0
-
-        train_index = data_index(train_data)
-        test_index = data_index(test_data)
-        windows.append(
-            {
-                "window": window_idx + 1,
-                "train_start": str(train_index[0]),
-                "train_end": str(train_index[-1]),
-                "test_start": str(test_index[0]),
-                "test_end": str(test_index[-1]),
-                "best_params": best_params,
-                "train_sharpe": train_sharpe,
-                "test_sharpe": test_sharpe,
-                "hold_sharpe": hold_sharpe,
-            }
-        )
-
-    if not windows:
-        raise ValueError("Insufficient data to complete any walk-forward window.")
-
-    test_sharpes = [w["test_sharpe"] for w in windows]
-    hold_sharpes = [w["hold_sharpe"] for w in windows]
-
+    selected_curve, baseline_curve = pd.concat(selected_parts), pd.concat(baseline_parts)
+    selected_summary = {**performance_metrics(selected_curve), "label": "walk_forward_selected"}
+    baseline_summary = {**performance_metrics(baseline_curve), "label": f"always_{baseline}"}
+    d_sharpe = selected_summary["sharpe_ratio"] - baseline_summary["sharpe_ratio"]
+    d_dd = selected_summary["max_drawdown"] - baseline_summary["max_drawdown"]  # positive == improved
+    improved = (d_sharpe > DEFAULT_IMPROVEMENT_SHARPE) or (
+        d_dd > DEFAULT_IMPROVEMENT_DRAWDOWN and d_sharpe >= -DEFAULT_IMPROVEMENT_SHARPE
+    )
+    selection_counts: Dict[str, int] = {}
+    for f in folds:
+        selection_counts[f["selected"]] = selection_counts.get(f["selected"], 0) + 1
+    train_sharpe = float(np.mean([f["train_metric"] for f in folds])) if cfg.train_metric == "sharpe_ratio" else float("nan")
+    test_sharpe = float(np.mean([f["selected_test_sharpe"] for f in folds]))
     return {
-        "windows": windows,
-        "avg_test_sharpe": float(np.mean(test_sharpes)),
-        "avg_hold_sharpe": float(np.mean(hold_sharpes)),
-        "parameter_stability": calculate_stability(windows),
-        "frequency": frequency_string,
-        "summary": f"Completed {len(windows)} windows, avg test Sharpe: {np.mean(test_sharpes):.3f}",
+        "config": {"train_days": cfg.train_days, "test_days": cfg.test_days, "step_days": cfg.step_days,
+                   "train_metric": cfg.train_metric, "n_folds": len(folds), "baseline": baseline},
+        "enough_folds": len(folds) >= cfg.min_folds,
+        "folds": folds,
+        "selection_frequency": selection_counts,
+        "walk_forward": selected_summary,
+        "baseline_policy": baseline_summary,
+        "walk_forward_efficiency": test_sharpe / train_sharpe if train_sharpe > 0 else float("nan"),
+        "delta_sharpe": float(d_sharpe),
+        "delta_max_drawdown": float(d_dd),
+        "folds_beating_baseline": int(sum(f["selected_test_return"] > f["baseline_test_return"] for f in folds)),
+        "verdict": "WALK-FORWARD SELECTION BEATS BASELINE" if improved else "NO RELIABLE IMPROVEMENT OVER BASELINE",
+        "stitched_index": [str(t) for t in selected_curve.index],
+        "stitched_selected": [float(x) for x in selected_curve.to_numpy()],
+        "stitched_baseline": [float(x) for x in baseline_curve.to_numpy()],
     }
 
 
-def simple_walkforward(strategy_context: Any, data: Any) -> Dict[str, Any]:
-    """Simple 80/20 train/test split without optimization."""
-    strategy_name = getattr(strategy_context, "name", str(strategy_context))
-    strategy_parameters = getattr(strategy_context, "parameters", None)
-
-    total_bars = data_length(data)
-    split_point = int(total_bars * SIMPLE_WALKFORWARD_TRAIN_RATIO)
-    train_data = slice_data(data, 0, split_point)
-    test_data = slice_data(data, split_point, total_bars)
-
-    train_portfolio = create_portfolio(strategy_name, train_data, strategy_parameters)
-    test_portfolio = create_portfolio(strategy_name, test_data, strategy_parameters)
-
-    train_sharpe = _finite_sharpe(train_portfolio.stats())
-    test_sharpe = _finite_sharpe(test_portfolio.stats())
-
-    return {
-        "windows": [
-            {
-                "window": 1,
-                "train_sharpe": train_sharpe,
-                "test_sharpe": test_sharpe,
-            }
-        ],
-        "avg_test_sharpe": test_sharpe,
-        "parameter_stability": "no_optimization",
-        "summary": "Simple train/test split without optimization",
-    }
+__all__ = ["WalkForwardConfig", "performance_metrics", "walk_forward_select"]

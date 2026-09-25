@@ -103,22 +103,22 @@ pip install -r requirements.txt
 2. Copier `config/runs/ts_trend_4h.yaml`, pointer `strategy:` dessus ; ajouter un bloc `prop:` pour un challenge.
 3. `python -m vectorflow.sim <run> --screen` (itérer avec `--set clé=valeur`), puis `python -m hyperbot.validation.parity <run>`.
 
-### Recherche & Backtest VectorFlow (Tier 1)
+### Recherche (skill : `.claude/skills/quant-strategy-research/SKILL.md`)
 
 ```bash
-# Lancement interactif (sélection de la stratégie et de l'horizon)
-python main.py
+# Tier 1 -- exploration : un fichier vectorbt par idée, grilles de paramètres (modèle)
+python -m scripts.research.explore_short_horizon
 
-# Backtest rapide d'une stratégie
-python main.py daily_multi_factor
-python main.py prop_firm_multi_factor --demo
+# Tier 2 -- moteur exact (règles prop, lots, funding) sur un RunSpec config/runs/*.yaml
+python -m vectorflow.sim propr_prop_firm_mf --screen
 
-# Pipeline de validation quantitative complet (OOS + Monte Carlo + Walk-Forward)
-python main.py daily_multi_factor --full
-
-# Validation quantitative institutionnelle
-python -m vectorflow.validation residual_fip_multi_factor --simulations 1000
+# Batterie de validation (AGENTS.md Rule 7) : OOS, bootstrap stationnaire, barrière prop,
+# stress, Sharpe déflaté, CPCV, régimes, walk-forward (--grid)
+python -m vectorflow.validation propr_prop_firm_mf --grid top_assets_count=3,5
 ```
+
+Depuis un fichier vectorbt : `from vectorflow.validation import run_battery` puis
+`run_battery(pf.returns(), label=..., rules={"target": 0.10, "max_loss": 0.06, "static": True})`.
 
 ### Exécution & Monitoring Hyperbot (Tier 2)
 
@@ -128,7 +128,7 @@ python -m hyperbot.monitoring.account --equity 29715.35
 
 # Parité recherche vs NautilusTrader sur un RunSpec (config/runs/*.yaml)
 python -m hyperbot.validation.parity propr_prop_firm_mf
-# Suite de vérification (bootstrap stationnaire, OOS, null test) sur Nautilus
+# Même batterie de validation, courbe d'équité NautilusTrader
 python -m hyperbot.validation.verification propr_prop_firm_mf
 
 # Réconciliation live vs backtest théorique
@@ -183,7 +183,7 @@ Tests ciblés :
 pytest tests/test_daily_multi_factor.py tests/test_residual_fip_multi_factor.py -q
 
 # Validation du moteur NautilusTrader & Live
-pytest tests/test_propr_cppi_nautilus.py tests/test_nautilus_verification.py tests/test_propr_executor.py -q
+pytest tests/test_sim_parity.py tests/test_validation_cli.py tests/test_propr_executor.py -q
 
 # Validation du registre et de la résolution de configuration
 pytest tests/test_refactored_core.py -q

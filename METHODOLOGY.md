@@ -60,8 +60,6 @@ of truth, and any divergence is a documentation bug to fix here.
   `tests/test_validation_framework.py::test_strategy_registry_parity`, not by an import-time
   assertion. A startup assertion would be strictly weaker: it cannot observe runtime
   `register_strategy()` mutations, which is exactly the failure mode the contract guards.
-- **Scaffolding**: `vectorflow/scaffold.py` must keep the canonical dict aligned when
-  generating a new strategy.
 
 #### 8.1.1 Single-Implementation Rule (VectorFlow research = Hyperbot verification)
 Hyperbot runs NautilusTrader for both event-driven backtests and live execution *to verify
@@ -74,10 +72,10 @@ same code, so the following have exactly one implementation:
 | Causality has two stages, and they are NOT interchangeable | (1) *selection*: the decision on bar t may only use information up to t-1; (2) *execution*: that decision fills at t+lag. Stage 1 must be applied at the decision point (e.g. before a monthly rebalance mask); stage 2 by `apply_execution_lag`. `execution_lag_bars=0` therefore means "causal selection, same-bar fill" (unrealistic), **never** "no lag at all". The only strategy that ever ran at a `lag=0` legacy baseline (`ts_momentum`) was retired on 2026-09-19 (§8.1.2); every registered strategy now runs at `lag=1`. |
 | The lag contract is enforced by test | `tests/test_execution_lag.py` | Asserts the helper's shift/zero-warmup semantics and that every registered trading strategy produces a **different** equity path at `lag` and `lag+1`. An inline-`.shift(1)` regression (which would silently disable the latency gate) fails this test. |
 | CPPI gear (`min(cap, m·cushion/equity)` + ratchet / vol-haircut overlays) | `vectorflow/core/cppi.py::compute_cppi_gear` | both `compute_propr_cppi_allocations`, `bybit_executor` |
-| Annualised Sharpe / Sortino / peak-to-trough MaxDD | `vectorflow/utils/stats.py` (explicit `ddof`) | `vectorflow/validation/*`, `vectorflow/sim/policy.py`, `hyperbot/validation/verification.py` |
+| Annualised Sharpe / Sortino / peak-to-trough MaxDD | `vectorflow/utils/stats.py` (explicit `ddof`) | `vectorflow/validation/*` (research reporting uses vectorbt's returns accessor, AGENTS.md Rule 9) |
 | Perpetual funding: rate aggregation + charge on the deployed notional | `vectorflow/validation/funding_ledger.py` (`aggregate_funding_rates`, `funding_adjusted_closes`) | all 4 registered strategies (through the execution price series), plus `compute_funding_pnl` callers (`quant_validator`, `q_score`) |
 | OHLCV+funding panel extraction (resample, align, aggregate) | `vectorflow/core/data_loader.py::resample_panels` | all 4 registered strategies, through thin adapters (`extract_resampled_series`, `extract_aligned_panels`). The four per-strategy copies were where the funding factor-8 lived (§8.1.3). |
-| Block sign-flip null (Politis-White block length) | `vectorflow/validation/quant_validator.py::block_sign_flip_null` | `run_bootstrap_monte_carlo`, `hyperbot.validation.verification.run_block_sign_flip_null_test` |
+| Block sign-flip null (Politis-White block length) | `vectorflow/validation/quant_validator.py::block_sign_flip_null` | `run_bootstrap_monte_carlo` (the validation battery, both engines) |
 | Signal -> orders: sizing (fixed / CPPI), deadband, lot rounding, min notional, breaker, prop barriers, target | `vectorflow/sim/policy.py::ExecutionPolicy` | research simulator (`vectorflow/sim/simulator.py`) AND Nautilus (`hyperbot/strategies/target_weight.py`) -- see §9 |
 
 #### 8.1.2 Retired Strategies (falsification record, 2026-09-19)
@@ -161,11 +159,17 @@ in a way that produced believable but meaningless numbers.
 | **Flash-crash scenario** (`quant_validator`) | The dump is scaled by the **measured signed net exposure entering the shocked bar** (`exposure_series`, `exposure_basis="measured_series"`); a scalar `exposure_scale` is an assumption and is labelled `assumed_scalar`. The shock is **additive** to the bar's realised return, and is **scanned across every bar**: the headline `survived_prop_barrier` is the worst-case placement, with `shock_day_breach_fraction` and the legacy `midpoint_*` scenario reported alongside. A gross-exposure variant (all legs dump together) is the conservative bound. |
 | **Latency sweep** (`execution_sensitivity`) | `is_latency_robust` is decided on the **worst** Sharpe over every swept delay within `robustness_horizon_bars` (default $+2$), not on the single $+1$-bar point. The annualised Sharpe standard error (Mertens 2002 / Lo 2002, `sharpe_standard_error`) is returned and the full-grid spread is expressed in SE units: below $2$ SE the verdict is `INCONCLUSIVE_NOISE_DOMINATED` ("no evidence of fragility", not a certified property). `is_monotonic_decay=False` flags lag-dependent timing. If every lag reproduces the identical path the strategy ignores `execution_lag_bars`: `evidence_quality="LAG_PARAMETER_NOT_HONORED"` and the gate **fails closed**. |
 
-### 8.3 Audit Artifacts
-End-to-end execution of this stack on a live strategy is reproducible via
-`scripts/run_validation_integration_audit.py`, which writes
-`reports/validation_integration_audit.json` (CPCV paths, DSR, PBO, signal IC/placebo,
-regime decomposition, parameter plateau, latency sweep, friction curve, stress shock).
+### 8.3 Validation Battery (one entry point)
+`vectorflow/validation/battery.py::run_battery` wires every Rule-7 test for ANY daily-return
+series (vectorbt exploration, exact engine, Nautilus): vectorbt metrics, chronological OOS split
+(stability >= 0.6), stationary block bootstrap (drawdown VaR95/99), prop-barrier Monte Carlo,
+flash-crash and 2x-cost stress on measured exposure/turnover, deflated Sharpe over the ledger's
+trial count, CPCV, regime split, and walk-forward selection over `--grid` candidates (efficiency
+>= 0.5). CLI: `python -m vectorflow.validation <run_spec>` (exact engine) and
+`python -m hyperbot.validation.verification <run_spec>` (NautilusTrader, same options; the two
+produce identical statistics -- `tests/test_validation_cli.py`). Reading the holdout needs
+`--open-holdout` and is recorded in the ledger. Outputs: `reports/validation/<spec>_<window>.json`
+and `plots/<spec>_<window>_validation.html`.
 
 ---
 

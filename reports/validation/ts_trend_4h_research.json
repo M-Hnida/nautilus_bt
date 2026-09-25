@@ -1,0 +1,201 @@
+{
+  "label": "ts_trend_4h [research, exact engine]",
+  "period": [
+    "2024-06-02 00:00:00+00:00",
+    "2025-12-01 00:00:00+00:00"
+  ],
+  "n_days": 548,
+  "stats": {
+    "Total Return [%]": -10.706556466999917,
+    "Annualized Return [%]": -7.265152357937533,
+    "Annualized Volatility [%]": 34.66010508208999,
+    "Max Drawdown [%]": 31.78362671007944,
+    "Max Drawdown Duration": "246 days 00:00:00",
+    "Sharpe Ratio": -0.04471261699824816,
+    "Sortino Ratio": -0.06401513339071839,
+    "Calmar Ratio": -0.2285816034843361,
+    "Skew": 0.13095378637207672,
+    "Kurtosis": 3.2601658306318204,
+    "Tail Ratio": 0.9976889328035041,
+    "Value at Risk": -0.03161245678588339
+  },
+  "oos_split": {
+    "split_date": "2025-06-20 00:00:00+00:00",
+    "oos_fraction": 0.3,
+    "in_sample": {
+      "Total Return [%]": -23.22494392039991,
+      "Annualized Return [%]": -22.26537712220197,
+      "Annualized Volatility [%]": 35.639866141015304,
+      "Max Drawdown [%]": 31.78362671007944,
+      "Max Drawdown Duration": "192 days 00:00:00",
+      "Sharpe Ratio": -0.5286905179130288,
+      "Sortino Ratio": -0.7407676969851601,
+      "Calmar Ratio": -0.7005297830011646,
+      "Skew": 0.10552274054152434,
+      "Kurtosis": 3.373934395026945,
+      "Tail Ratio": 0.9410440221244152,
+      "Value at Risk": -0.0332954026254716
+    },
+    "out_of_sample": {
+      "Total Return [%]": 16.305279465274403,
+      "Annualized Return [%]": 39.673459079925834,
+      "Annualized Volatility [%]": 32.277856992345136,
+      "Max Drawdown [%]": 18.573268196369117,
+      "Max Drawdown Duration": "109 days 00:00:00",
+      "Sharpe Ratio": 1.1955662463348093,
+      "Sortino Ratio": 1.8301010709972463,
+      "Calmar Ratio": 2.13605159094626,
+      "Skew": 0.2561861345416721,
+      "Kurtosis": 2.813314103552478,
+      "Tail Ratio": 1.2062648109355336,
+      "Value at Risk": -0.026964571448053552
+    },
+    "stability_ratio": NaN
+  },
+  "bootstrap": {
+    "resampling_method": "stationary_block_bootstrap",
+    "null_method": "block_sign_flip",
+    "mean_block_length_days": 3.0282125565889575,
+    "n_simulations": 100,
+    "empirical_p_value": 0.5,
+    "is_statistically_significant": false,
+    "cagr_distribution": {
+      "percentile_5": -0.49420827903989295,
+      "median": -0.0993508068785961,
+      "percentile_95": 0.4198933799563111
+    },
+    "sharpe_distribution": {
+      "percentile_5": -1.7037122819327908,
+      "median": -0.09597673957046807,
+      "percentile_95": 1.2020507783943142
+    },
+    "drawdown_distribution": {
+      "median_max_dd": 0.428330971129999,
+      "var_95_max_dd": 0.6924315760132962,
+      "var_99_max_dd": 0.7378265280808718
+    }
+  },
+  "stress": {
+    "flash_crash_stress": {
+      "shock_magnitude": -0.15,
+      "shock_placement": "additive",
+      "exposure_basis": "measured_series",
+      "exposure_scale": 0.25,
+      "exposure_mean": 0.49418533649414514,
+      "exposure_abs_max": 1.040751833968576,
+      "is_static_drawdown": true,
+      "barrier_measure": "distance_from_initial_balance",
+      "static_drawdown_barrier": 0.1,
+      "baseline_barrier_distance": 0.280692082008,
+      "baseline_max_drawdown": 0.3178362671007944,
+      "barrier_distance": 0.3998948385256986,
+      "survived_prop_barrier": false,
+      "worst_case_shock": {
+        "bar_index": 220,
+        "timestamp": "2025-01-08 00:00:00+00:00",
+        "exposure_at_shock": 1.0259632377662955,
+        "shock_return_on_bar": -0.15389448566494432,
+        "barrier_distance": 0.3998948385256986,
+        "max_drawdown": 0.4308835384070624
+      },
+      "shock_day_scan_points": 548,
+      "shock_day_breach_fraction": 1.0,
+      "midpoint_bar_index": 274,
+      "midpoint_exposure": 0.02723611791880613,
+      "midpoint_barrier_distance": 0.28363075529915416,
+      "midpoint_survived_prop_barrier": false,
+      "max_drawdown_after_shock": 0.32062319088117075
+    },
+    "friction_shock": {
+      "fee_multiplier": 2.0,
+      "base_fee_rate": 0.00055,
+      "base_slippage": 0.0001,
+      "annual_turnover": 43.02288469051455,
+      "daily_drag": 7.656365516450229e-05,
+      "drag_basis": "turnover",
+      "shocked_cagr": -0.09828236102089116,
+      "shocked_sharpe": -0.12549804097994766,
+      "remains_profitable": false
+    }
+  },
+  "deflated_sharpe": {
+    "annualized_sharpe": -0.04471261453364723,
+    "n_samples": 548,
+    "n_trials": 5,
+    "skewness": 0.13059506333403584,
+    "kurtosis": 6.21956672501144,
+    "standard_error": 0.8169974092705614,
+    "expected_max_null_sharpe": 0.9743462091406961,
+    "hurdle_sharpe": 0.9743462091406961,
+    "deflated_sharpe_ratio": 0.10613973116280073,
+    "is_statistically_significant": false
+  },
+  "cpcv": {
+    "n_groups": 6,
+    "k_test_groups": 2,
+    "total_combinations": 15,
+    "purge_bars": 2,
+    "embargo_pct": 0.01,
+    "oos_sharpe_distribution": {
+      "min": -1.9376458855146774,
+      "percentile_10": -1.7150545174867646,
+      "median": 0.014661659113269172,
+      "mean": -0.09328769088071165,
+      "percentile_90": 1.2328419494502627,
+      "max": 1.8469498609638568
+    },
+    "oos_max_drawdown_distribution": {
+      "median": 0.215677945898592,
+      "var_95": 0.3146222313061135,
+      "worst": 0.3178362671007943
+    },
+    "positive_sharpe_ratio": 0.5333333333333333
+  },
+  "regimes": {
+    "trend_regimes": {
+      "bull_market": {
+        "days": 295,
+        "total_return": 1.131251689685722,
+        "sharpe_ratio": 2.5509960624509582,
+        "win_rate": 0.48135593220338985
+      },
+      "bear_market": {
+        "days": 253,
+        "total_return": -0.5810281630971164,
+        "sharpe_ratio": -4.666416141709221,
+        "win_rate": 0.1976284584980237
+      },
+      "bull_log_return_contribution": -6.682226056402926,
+      "bear_log_return_contribution": 7.682226056402926,
+      "total_log_return": -0.1132421214841586
+    },
+    "volatility_regimes": {
+      "high_volatility": {
+        "days": 135,
+        "total_return": 0.20024014869844953,
+        "sharpe_ratio": 1.494310192621774,
+        "win_rate": 0.37777777777777777
+      },
+      "low_volatility": {
+        "days": 135,
+        "total_return": 0.2200642303799436,
+        "sharpe_ratio": 1.8940059516768963,
+        "win_rate": 0.3851851851851852
+      },
+      "normal_volatility": {
+        "days": 278,
+        "total_return": -0.3902262470291492,
+        "sharpe_ratio": -1.6986437634010942,
+        "win_rate": 0.32014388489208634
+      }
+    },
+    "is_regime_balanced": false
+  },
+  "checks": {
+    "oos_stability >= 0.6": false,
+    "deflated_sharpe_significant": false,
+    "profitable_at_2x_costs": false,
+    "survives_flash_crash": false
+  },
+  "verdict": "FAILED"
+}

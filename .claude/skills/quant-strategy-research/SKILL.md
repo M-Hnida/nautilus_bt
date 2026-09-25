@@ -39,7 +39,10 @@ run `vbt.Portfolio.from_orders` / `from_signals` over parameter grids. Template:
 - search on an early split only and read a later split side by side (`range_split` or explicit
   windows); the holdout (`HOLDOUT_START`) is never touched here;
 - judge plateaus (a region good across neighbours), never the best cell; print the grid size;
-- report stats from vectorbt itself (`pf.stats()`, `returns.vbt.returns(...).stats()`).
+- report stats from vectorbt itself (`pf.stats()`, `returns.vbt.returns(...).stats()`);
+- validate a promising cell in place: `from vectorflow.validation import run_battery` then
+  `run_battery(daily_returns, label=..., rules=..., n_trials=<grid size + ledger>)`; trade-path
+  randomization plugs in with `vectorflow.validation.path_randomization.run_path_randomization_mc(pf)`.
 
 **Tier 2 - validation (only for ideas that survive tier 1).**
 
@@ -52,7 +55,7 @@ run `vbt.Portfolio.from_orders` / `from_signals` over parameter grids. Template:
 | 5 | Ablation (mandatory) | `vectorflow.sim.research.ablate(label, spec, variants)` - see §4 |
 | 6 | Stability | Neighbouring parameter values; report the spread, not the best |
 | 7 | Holdout, once | Final candidate only, on data from `HOLDOUT_START` |
-| 8 | Validation battery | §5 |
+| 8 | Validation battery | `python -m vectorflow.validation <run_spec> --grid key=v1,v2` (exact engine) and `python -m hyperbot.validation.verification <run_spec>` (Nautilus) -- §5 |
 | 9 | Engine parity | `python -m hyperbot.validation.parity <run_spec>` must PASS |
 | 10 | Paper, then small live | Reconcile live equity against the backtest (`hyperbot/validation/reconciliation.py`) |
 

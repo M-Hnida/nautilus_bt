@@ -289,7 +289,6 @@ def test_per_script_loaders_are_thin_delegators():
     delegates = {
         "scripts.research.audit_all_cash_mr_variants": "load_universe",
         "scripts.run_propr_cppi": "load_universe",
-        "scripts.run_quantitative_validation": "load_universe_data",
         "scripts.plot_daily_multi_factor": "load_dataset",
     }
     for module_name, attr in delegates.items():
