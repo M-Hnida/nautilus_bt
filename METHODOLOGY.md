@@ -223,6 +223,28 @@ the ledger holds all three rule sets.
 | `funding_carry` neighbours (k 3/8, window 3/14) | 0.89-1.92 | 5.7-8.2% | 30-61% / 30-61% | Edge persists; default sits near the top |
 | `blend` prop + carry (B) | 2.28 (0.61) | 4.4% | 74% / 17% | Both sleeves ESSENTIAL (carry +2.1 SE); failures only on 2025-10-10 under the pessimistic mark |
 
-Open before any candidate is accepted: 1-minute evidence for the 2025-10-10 failure hours,
+### Funding carry on a survivorship-free universe (2026-09-25)
+
+Data: `scripts/download_binance_archive.py` -- every Binance USDT-M perp ever in the top 60 by 30d
+quote volume since 2020 (490, 22 delisted); point-in-time eligibility (top 30 by trailing 30d quote
+volume); archive holes are listed-but-not-quoted (no fills). Venue costs: Propr 7.5 bp + 1 bp.
+
+- **Study 1** (`carry_study.py`, criteria committed before runs, frozen model, unseen
+  2020-07 -> 2024-03, gross 0.5): Sharpe 1.33 (SE 0.52), annual +23.7%, max DD 20.3%, Calmar 1.16,
+  2022 -5.1%. **FAILED** A2 (a losing year) and A4 (Calmar < 1.5); holdout not opened. The
+  survivorship-free universe beat the fixed 26 perps (Sharpe 0.78), so survivorship was not
+  flattering the result. Runs 5-11 were not completed (session restart); the verdict was already set.
+- **Attribution** (`carry_attribution.py`): the drawdown comes from the long leg -- low/negative
+  funding coins that kept falling (LUNA, SAND, CRV, DOT, GMT, 2021-22); beta to BTC ~0.
+- **Study 2** (`carry_study2.py`, development window 2020-07 -> 2025-11, in-sample, Propr sizing
+  CPPI m=5 cap 0.3): falling-knife long filter (close > 20-day mean) is the fix -- Sharpe 1.09 ->
+  1.29, Calmar 0.99 -> 1.34, 2022 -2.6% -> +12.6%, every year positive. Carver z-score weights
+  alone are HARMFUL here (Sharpe 0.53, worst day -16.5%: the top/bottom-k cut was acting as a risk
+  limit). Ablation of all three: knife ESSENTIAL, vol target ESSENTIAL (+1.1 SE), z-score NEUTRAL ->
+  dropped. Surviving model (knife + vol target, rank weights): Sharpe 1.52, max DD 14.2%, Calmar
+  1.21, Propr pass 58% / fail 38% -- **FAILS** the Propr bar (>= 70% / <= 10%): failures fall on
+  8-15 distinct days, i.e. its ordinary daily risk does not fit 3% daily / 6% static limits.
+
+Ledger: 40 trials.  1-minute evidence for the 2025-10-10 failure hours,
 longer history (the research window gives Sharpe SEs of ~0.6), holdout, and the §5 battery of the
 skill. Nothing here is approved for production (AGENTS.md Rule 7).
